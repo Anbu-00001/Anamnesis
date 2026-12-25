@@ -215,7 +215,14 @@ fn flat(cmd: &str) -> String {
     out.replace("2>&1", " ")
         .replace("1>&2", " ")
         .replace(">&2", " ")
-        .replace("&>", " ")
+        .replace("&>", " >")
+}
+
+/// Whether a word of a shell line sends output somewhere, or takes input from there: `2>&1`,
+/// `>out.txt`, `&>`, `</dev/null`.
+pub(crate) fn redirects(w: &str) -> bool {
+    let w = w.trim_start_matches(|c: char| c.is_ascii_digit() || c == '&');
+    w.starts_with(['>', '<'])
 }
 
 /// The segments of `cmd` that run something, with the variables it sets itself filled in. In
@@ -610,11 +617,7 @@ pub(crate) fn test_run_in(cmd: &str) -> Option<(&'static str, String)> {
         // the grader's matcher knows only a bare `python`: match it by the program's name.
         let named = unwrapped(toks);
         if let Some(label) = label(toks).or_else(|| label(&named)) {
-            let plain: Vec<&str> = toks
-                .iter()
-                .copied()
-                .take_while(|t| !t.starts_with(['>', '<']) && !t.starts_with("2>"))
-                .collect();
+            let plain: Vec<&str> = toks.iter().copied().take_while(|t| !redirects(t)).collect();
             return Some((label, plain.join(" ")));
         }
     }

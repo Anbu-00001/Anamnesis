@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::hook::RunFacts;
+use crate::hook::{assignment, RunFacts};
 use crate::pin;
 use crate::untrusted;
 
@@ -40,21 +40,27 @@ const OUTPUT_GRACE: Duration = Duration::from_secs(2);
 /// `pytest -k "not slow"` was refused by the very command the refusal message suggested,
 /// and `["sh","-c","a b"]` was the same line as `["sh","-c","a","b"]`.
 pub fn split_command(s: &str) -> Result<Vec<String>, String> {
+    Ok(split(s)?.into_iter().map(|(word, _)| word).collect())
+}
+
+/// The words of [`split_command`], each with whether it has a quote or a backslash in it: a bare
+/// `&&` is the shell's, `'&&'` is an argument.
+fn split(s: &str) -> Result<Vec<(String, bool)>, String> {
     let unbalanced = || "a check has an unbalanced quote".to_string();
-    let mut words: Vec<String> = Vec::new();
+    let mut words = Vec::new();
     let mut cur = String::new();
-    let mut in_word = false;
+    let (mut in_word, mut quoted) = (false, false);
     let mut chars = s.chars();
     while let Some(c) = chars.next() {
         match c {
             c if c.is_whitespace() => {
                 if in_word {
-                    words.push(std::mem::take(&mut cur));
-                    in_word = false;
+                    words.push((std::mem::take(&mut cur), quoted));
+                    (in_word, quoted) = (false, false);
                 }
             }
             '\'' => {
-                in_word = true;
+                (in_word, quoted) = (true, true);
                 loop {
                     match chars.next() {
                         Some('\'') => break,
@@ -64,7 +70,7 @@ pub fn split_command(s: &str) -> Result<Vec<String>, String> {
                 }
             }
             '"' => {
-                in_word = true;
+                (in_word, quoted) = (true, true);
                 loop {
                     match chars.next() {
                         Some('"') => break,
@@ -82,7 +88,7 @@ pub fn split_command(s: &str) -> Result<Vec<String>, String> {
                 }
             }
             '\\' => {
-                in_word = true;
+                (in_word, quoted) = (true, true);
                 cur.push(chars.next().unwrap_or('\\'));
             }
             other => {
@@ -92,7 +98,7 @@ pub fn split_command(s: &str) -> Result<Vec<String>, String> {
         }
     }
     if in_word {
-        words.push(cur);
+        words.push((cur, quoted));
     }
     Ok(words)
 }
@@ -131,8 +137,37 @@ pub(crate) fn hidden_by(run: &[String]) -> Option<String> {
     pin::hides_a_run(&toks[1..at], toks.get(at)?)
 }
 
+/// The first word of a check that is a shell's and no program's, and what to pin instead. The shell
+/// that starts `ana run` takes `&&` and `2>&1` for itself, and `ana run` would look for a program
+/// called `CI=1` or `source`. A pattern may stand: where it matches no file, the shell hands it on
+/// as it is.
+fn for_a_shell<'a>(check: &str, words: &'a [(String, bool)]) -> Option<(&'a str, String)> {
+    const ITS_OWN: [&str; 10] = [
+        "!", ".", "{", "[[", "cd", "eval", "exec", "export", "set", "source",
+    ];
+    if assignment(check).is_some() {
+        return Some((&words[0].0, format!("Pin `env {check}`.")));
+    }
+    let bare = words.iter().enumerate().filter(|(_, (_, quoted))| !quoted);
+    bare.map(|(i, (word, _))| (i == 0, word.as_str()))
+        .find_map(|(first, w)| {
+            let how = if matches!(w, "|" | "|&") || pin::redirects(w) {
+                "Leave it out: it can stand behind `ana run <id> -- <command>`."
+            } else if matches!(w, "&&" | "||" | "&")
+                || w.ends_with(';')
+                || first && (ITS_OWN.contains(&w) || w.starts_with('('))
+            {
+                "Pin one command, or the whole as a script: `bash -c '…'`."
+            } else {
+                return None;
+            };
+            Some((w, how.to_string()))
+        })
+}
+
 /// A command as it is pinned: trimmed, kept as typed, and refused if it is empty, spans
-/// lines, has an unbalanced quote, or is longer than anyone would type.
+/// lines, has an unbalanced quote, is longer than anyone would type, or could never be run as
+/// it stands.
 pub fn pin(raw: &str) -> Result<String, String> {
     let t = raw.trim();
     if t.is_empty() {
@@ -144,7 +179,8 @@ pub fn pin(raw: &str) -> Result<String, String> {
     if t.chars().count() > MAX_CHECK {
         return Err(format!("a check is at most {MAX_CHECK} characters"));
     }
-    let words = split_command(t)?;
+    let split = split(t)?;
+    let words: Vec<String> = split.iter().map(|(word, _)| word.clone()).collect();
     if words.is_empty() {
         return Err("a check must name the command that settles the claim".into());
     }
@@ -169,6 +205,11 @@ pub fn pin(raw: &str) -> Result<String, String> {
     {
         return Err(format!(
             "--check `{program}` settles nothing: it exits the same way whatever happened. Pin the command that would fail if you were wrong, such as `cargo test`."
+        ));
+    }
+    if let Some((word, how)) = for_a_shell(t, &split) {
+        return Err(format!(
+            "--check cannot hold `{word}`: that is for a shell, and `ana run` starts the program itself, so the claim could never be settled. {how}"
         ));
     }
     if let Some(last) = hidden_by(&run) {

@@ -466,6 +466,70 @@ fn a_grandchild_holding_the_pipes_does_not_hang_ana_run() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// `ana run` starts a program with no shell in between, and the shell that starts `ana run` takes
+/// `&&` and `2>&1` for itself. So the pinned words never arrive: of the ten such checks in one
+/// record of 2,762, nine were voided and one was graded on its first half.
+#[test]
+fn a_check_that_only_a_shell_could_run_is_refused_with_the_way_to_write_it() {
+    let dir = workdir("shellwords");
+    let ledger = dir.join("l.json");
+    let add = |check: &str| {
+        let args = ["add", "it passes", "--prob", "0.8", "--check", check];
+        let o = ana(&ledger, &args);
+        (o.status.success(), text(&o).1)
+    };
+    let (script, after) = ("bash -c '", "behind `ana run");
+    for (check, word, how) in [
+        ("CI=1 npm test", "CI=1", "`env CI=1 npm test`"),
+        ("A=\"b c\" npm test", "A=b c", "`env A=\"b c\" npm test`"),
+        ("npm run build && npm test", "&&", script),
+        ("pytest a || pytest b", "||", script),
+        ("cargo test ; cargo clippy", ";", script),
+        ("cargo test; cargo clippy", "test;", script),
+        ("cargo test &", "&", script),
+        ("(cargo test)", "(cargo", script),
+        ("pytest -k 'slow' && ruff check", "&&", script),
+        ("cargo test | tail -5", "|", after),
+        ("cargo test |& tail -5", "|&", after),
+        ("cargo test 2>&1", "2>&1", after),
+        ("cargo test > out.txt", ">", after),
+        ("cargo test >out.txt", ">out.txt", after),
+        ("cargo test &>out.txt", "&>out.txt", after),
+        ("cargo test < /dev/null", "<", after),
+    ] {
+        let (added, err) = add(check);
+        assert!(!added, "--check {check} was accepted");
+        assert!(err.contains(&format!("`{word}`")), "{check}: {err}");
+        assert!(err.contains(how), "{check}: {err}");
+    }
+    for word in [
+        "!", ".", "{", "[[", "cd", "eval", "exec", "export", "set", "source",
+    ] {
+        let (added, err) = add(&format!("{word} tools/x"));
+        assert!(!added && err.contains(script), "{word}: {err}");
+    }
+    // In quotes, or inside a word, they are the program's own. A pattern stands as it is where no
+    // file matches it, and 77 checks of that record held one.
+    for check in [
+        "env CI=1 npm test",
+        "make CI=1 test",
+        "bash -c 'npm run build && npm test'",
+        "npx eslint .",
+        "npx jest -t '&&'",
+        "npx jest -t \"&&\"",
+        "go test -run 'TestA|TestB' ./...",
+        "go test -run TestA|TestB ./...",
+        "npx jest -t \"sums > adds\"",
+        "./gradlew test --tests *Sums*",
+        "pytest tests/test_a.py::test_x[1-2]",
+        r"find src -name x -exec grep -q y {} \;",
+    ] {
+        let (added, err) = add(check);
+        assert!(added, "--check {check} was refused: {err}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
 // ───────────────────────────── over MCP ─────────────────────────────
 
 fn mcp(ledger: &Path, requests: &[String]) -> Vec<serde_json::Value> {

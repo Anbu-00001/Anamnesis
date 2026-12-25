@@ -607,6 +607,41 @@ fn a_virtualenv_pytest_is_a_test_run_and_the_pin_keeps_its_path() {
     let _ = fs::remove_dir_all(&s.dir);
 }
 
+/// `cargo test &> out.txt` was answered with `cargo test out.txt`, which runs no test, and a check
+/// with a redirection left in it is refused by `ana add`.
+#[test]
+fn what_the_reminder_says_to_pin_is_the_run_alone_and_can_be_pinned() {
+    let s = setup("suggestion");
+    for (i, (cmd, pin)) in [
+        ("cargo test 2>&1 | tail -5", "cargo test"),
+        ("cargo test &> out.txt", "cargo test"),
+        ("cargo test &>out.txt", "cargo test"),
+        ("cargo test &>> out.txt; tail -3 out.txt", "cargo test"),
+        ("cargo test >& out.txt", "cargo test"),
+        ("cargo test 1>out.txt", "cargo test"),
+        ("cargo test --lib 1> out.txt 2>&1", "cargo test --lib"),
+        ("pytest -q 0</dev/null", "pytest -q"),
+        ("CI=1 npm test && echo ok", "npm test"),
+        ("pytest -k 'not slow' 2>/dev/null", "pytest -k 'not slow'"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let call = payload(&format!("s{i}"), cmd);
+        let reason = denied(&hook(&s, "pre-tool", &call, true)).expect(cmd);
+        let said = reason.split("--check \"").nth(1).unwrap();
+        let said = said.split('"').next().unwrap();
+        assert_eq!(said, pin, "{cmd}");
+        let o = Command::new(ANA)
+            .args(["add", "it passes", "--prob", "0.8", "--check", said])
+            .env("ANAMNESIS_DATA", s.dir.join("l.json"))
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    }
+    let _ = fs::remove_dir_all(&s.dir);
+}
+
 /// Each of these was a real test run that the log still did not see. The commands are from
 /// sessions between 2026-10-20 and 2026-11-04.
 #[test]

@@ -79,6 +79,11 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   the run, and `ana run` leaves a claim pinned to one open. Scripts that pass the status on, by
   `&&`, `set -e` or `pipefail`, work as before. So do those that ask something of their own, such as
   `| grep -q passed`, which is graded by whether the text was there.
+- **A check that could never be settled was accepted.** `ana run` starts a program and no shell, so
+  a claim pinned to `CI=1 npm test`, `npm run build && npm test` or `cargo test 2>&1` could only be
+  voided, or was graded on its first half. `ana add --check` and the MCP `predict` now refuse these
+  and say what to pin: `env CI=1 npm test`, `bash -c '…'`, or the run without its redirection.
+- For `cargo test &> out.txt` the reminder said to pin `cargo test out.txt`, which runs no test.
 - **The hook settled a claim with another project's tests.** `cd ../other && cargo test`, `cargo
   test --manifest-path ../other/Cargo.toml` and `pytest /tmp/try/test_x.py` answered a claim on
   the project the session is in. They now settle nothing.

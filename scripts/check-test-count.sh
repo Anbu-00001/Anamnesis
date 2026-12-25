@@ -16,9 +16,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-MIN=313
+MIN=315
 # The rest need a Unix shell or Unix permissions (`#[cfg(unix)]`), and are not built on Windows.
-MIN_WINDOWS=288
+MIN_WINDOWS=290
 case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) MIN=$MIN_WINDOWS ;; esac
 
 # `|| status=$?` keeps `set -e` from ending this here when the suite is red, without a word of
