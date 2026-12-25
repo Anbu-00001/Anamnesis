@@ -768,7 +768,157 @@ fn every_test_run_leaves_one_outcome_line_and_nothing_else_does() {
     assert_eq!(field(1, "graded"), "fail");
     assert_eq!(field(1, "exit"), 101);
     assert_eq!(field(2, "graded"), "untrusted");
+    assert_eq!(
+        field(2, "seen"),
+        "fail",
+        "the pipe hid the status, not this"
+    );
     assert!(!text.contains("cargo test"), "the command leaked: {text}");
+}
+
+/// What a real run printed, and its exit status (`fixtures/runner_output.json`).
+#[cfg(unix)]
+fn captured_run(name: &str) -> (String, i64) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runner_output.json");
+    let doc: serde_json::Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    let run = doc["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == name)
+        .unwrap_or_else(|| panic!("no captured run named {name}"));
+    let out = format!(
+        "{}{}",
+        run["stdout"].as_str().unwrap(),
+        run["stderr"].as_str().unwrap()
+    );
+    (out, run["code"].as_i64().unwrap())
+}
+
+/// Hand the hook a finished command the way Claude Code does: a status of 0 is a
+/// `PostToolUse`, any other a `PostToolUseFailure` with the output inside `error`.
+#[cfg(unix)]
+fn finished(s: &Setup, command: &str, code: i64, out: &str) {
+    let (event, name) = match code {
+        0 => ("post-tool", "pass_cargo_test"),
+        _ => ("post-tool-failure", "fail_cargo_test_101"),
+    };
+    let mut v: serde_json::Value = serde_json::from_str(&fixture(name)).unwrap();
+    v["tool_input"]["command"] = command.into();
+    if code == 0 {
+        v["tool_response"]["stdout"] = out.trim_end().into();
+    } else {
+        v["error"] = format!("Exit code {code}\n{}", out.trim_end()).into();
+    }
+    hook(s, event, &v.to_string());
+}
+
+/// The log says how a run ended whichever way it was typed: plain, through a pipe that hides
+/// the exit status, or through `ana run`. Nearly every real run is one of the last two, and
+/// before `seen` the log could say how none of those had ended (MEASUREMENT.md, addendum 4).
+#[cfg(unix)]
+#[test]
+fn the_outcome_line_says_how_a_run_ended_whichever_way_it_was_typed() {
+    use std::os::unix::fs::PermissionsExt;
+    for (run, word) in [("pytest-3pass", "pass"), ("pytest-1fail-3pass", "fail")] {
+        let (out, code) = captured_run(run);
+        let s = setup(run);
+        // A `pytest` that prints what the real one printed, and exits as it did.
+        fs::write(s.dir.join("printed"), &out).unwrap();
+        let fake = s.dir.join("pytest");
+        let script = format!(
+            "#!/bin/sh\ncat '{}'\nexit {code}\n",
+            s.dir.join("printed").display()
+        );
+        fs::write(&fake, script).unwrap();
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+        let ana = |args: &[&str]| {
+            let path = std::env::var("PATH").unwrap_or_default();
+            let o = Command::new(ANA)
+                .env_remove("CLAUDE_CODE_SESSION_ID")
+                .env_remove("AI_AGENT")
+                .env("HOME", &s.dir)
+                .env("PATH", format!("{}:{path}", s.dir.display()))
+                .arg("--data")
+                .arg(&s.ledger)
+                .args(args)
+                .output()
+                .unwrap();
+            let both = [o.stdout, o.stderr].concat();
+            (
+                String::from_utf8(both).unwrap(),
+                o.status.code().map_or(-1, i64::from),
+            )
+        };
+
+        let last_lines = |text: &str, n: usize| {
+            let lines: Vec<&str> = text.trim_end().lines().collect();
+            lines[lines.len().saturating_sub(n)..].join("\n")
+        };
+        finished(&s, "pytest -q 2>&1 | tail -3", 0, &last_lines(&out, 3));
+        assert!(
+            resolution(&s).is_none(),
+            "{run}: a piped run settled a claim"
+        );
+        finished(&s, "pytest -q", code, &out);
+        assert_eq!(resolution(&s).unwrap().0, (word == "pass").to_string());
+
+        let (added, _) = ana(&[
+            "add",
+            "passes",
+            "--prob",
+            "0.8",
+            "--by",
+            "2099-01-01",
+            "--check",
+            "pytest -q",
+        ]);
+        let id = added.split(['[', ']']).nth(1).expect(&added).to_string();
+        let through = format!("ana run {id} -- pytest -q");
+        let (told, status) = ana(&["run", &id, "--", "pytest", "-q"]);
+        assert_eq!(status, code, "{told}");
+        finished(&s, &through, status, &told);
+        // Only what `ana run` itself says is left of it. Its two lines are one answer, so a
+        // second run whose end is out of sight still has none.
+        finished(
+            &s,
+            &format!("{through} 2>&1 | tail -1"),
+            0,
+            &last_lines(&told, 1),
+        );
+        finished(
+            &s,
+            &format!("{through} 2>&1 | tail -2; pytest -q b | head -1"),
+            0,
+            &last_lines(&told, 2),
+        );
+        let of_two = match word {
+            "pass" => ["unknown", "partial"],
+            _ => ["fail", "ana"],
+        };
+
+        let log = fs::read_to_string(s.dir.join("outcomes.jsonl")).unwrap();
+        let lines: Vec<[String; 4]> = log
+            .lines()
+            .map(|l| {
+                let v: serde_json::Value = serde_json::from_str(l).unwrap();
+                assert_eq!(v["v"], 3, "{l}");
+                ["via", "graded", "seen", "seen_by"].map(|k| v[k].as_str().unwrap().to_string())
+            })
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                ["bare", "untrusted", word, "runner"],
+                ["bare", word, word, "runner"],
+                ["ana_run", "not_graded", word, "runner"],
+                ["ana_run", "not_graded", word, "ana"],
+                ["ana_run", "not_graded", of_two[0], of_two[1]],
+            ],
+            "{run}"
+        );
+        let _ = fs::remove_dir_all(&s.dir);
+    }
 }
 
 /// Write a trial whose current week is OFF: it started this Monday and its one pair

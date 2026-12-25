@@ -22,6 +22,7 @@ pub mod model;
 pub mod pin;
 pub mod report;
 pub mod scoring;
+pub mod seen;
 pub mod store;
 pub mod surface;
 pub mod trial;

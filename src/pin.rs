@@ -393,6 +393,30 @@ pub(crate) fn test_run_in(cmd: &str) -> Option<(&'static str, String)> {
     None
 }
 
+/// How many test runs the text of `cmd` makes, and whether it can make more than its text
+/// shows: a loop, a function, `xargs`. `cargo test; npm test` is two runs, and what they
+/// printed is two answers.
+pub(crate) fn runs_in(cmd: &str) -> (usize, bool) {
+    let (mut runs, mut more) = (0, false);
+    for seg in segments(&flat(cmd)) {
+        if let Some(body) = shell_body(&seg) {
+            let (n, m) = runs_in(&body);
+            runs += n;
+            more |= m;
+            continue;
+        }
+        let mut toks = seg.split_whitespace();
+        let first = toks.next().unwrap_or("");
+        more |= matches!(first, "for" | "while" | "until" | "xargs" | "function")
+            || first.ends_with("()")
+            || first.ends_with("(){")
+            || toks.any(|t| t == "-exec" || t == "-execdir");
+        let all = words(&seg);
+        runs += usize::from(is_ana_run(&command_in(&all).join(" ")) || test_run_in(&seg).is_some());
+    }
+    (runs, more)
+}
+
 /// The most recent pinned, unsettled claim, if it was logged recently enough to be for
 /// this run.
 fn recent_open_pin(ledger: &Ledger) -> Option<&Claim> {
@@ -449,8 +473,9 @@ fn log(ledger_path: &Path, run: &Run, runner: &str, action: &str) {
 /// `protocol.jsonl` records what the agent did before a run (pinned or not); this records
 /// how the run ended, so a later analysis has an outcome that does not depend on whether a
 /// prediction was logged (docs/MEASUREMENT.md, addendum 4). Never the command or its
-/// output: the runner label, how it was run, the exit status and what the grader made of
-/// it. It is written whether or not the pin reminder is on, and it never prints anything.
+/// output: the runner label, how it was run, the exit status, what the grader made of it
+/// (`graded`) and what its output says (`seen`). It is written whether or not the pin
+/// reminder is on, and it never prints anything.
 pub(crate) fn log_outcome(
     input: &Value,
     ledger_path: &Path,
@@ -487,8 +512,12 @@ pub(crate) fn log_outcome(
         .filter_map(|p| input.pointer(p).and_then(Value::as_str))
         .collect::<Vec<_>>()
         .join("\n");
+    // v3: how the run ended by its own closing line. `graded` cannot say for a piped run, whose
+    // status is another command's, nor for `ana run`, which grades its own claim, and those are
+    // nearly all runs.
+    let seen = crate::seen::read(cmd, &out);
     let rec = json!({
-        "v": 2,
+        "v": 3,
         "claim": (via == "ana_run").then(|| ana_run_claim(cmd)).flatten(),
         "passed": crate::hook::passed_count(&out),
         "at": Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
@@ -508,6 +537,8 @@ pub(crate) fn log_outcome(
         "via": via,
         "exit": exit,
         "graded": graded,
+        "seen": seen.outcome,
+        "seen_by": seen.by,
     });
     let _ = store::append_private(
         &ledger_path.with_file_name("outcomes.jsonl"),
@@ -1075,6 +1106,26 @@ mod tests {
             found("make && go test ./...").unwrap(),
             ("go", "go test ./...".into())
         );
+    }
+
+    #[test]
+    fn the_runs_a_command_makes_are_counted_and_a_loop_is_not_taken_for_one() {
+        for (cmd, runs, more) in [
+            ("ls", 0, false),
+            ("cd app && cargo test 2>&1 | tail -3", 1, false),
+            ("cargo test; npm test", 2, false),
+            ("ana run ab12cd -- cargo test && pytest -q", 2, false),
+            ("bash -c 'pytest a; pytest b'", 2, false),
+            ("for f in a b; do pytest $f; done", 1, true),
+            ("t() { cargo test $1; }; t a; t b", 1, true),
+            ("ls tests | xargs -n1 pytest", 0, true),
+            ("find . -name '*_test.py' -exec pytest {} \\;", 0, true),
+            // The word `for` in a claim's text, or in code handed to Python, is no loop.
+            ("ana add \"waits for it\" --prob 0.8; pytest", 1, false),
+            ("python3 -c 'for x in y: print(x)'; pytest", 1, false),
+        ] {
+            assert_eq!(runs_in(cmd), (runs, more), "{cmd}");
+        }
     }
 
     #[test]

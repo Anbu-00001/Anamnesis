@@ -7,6 +7,15 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **The outcome log could not say how real test runs ended.** `graded` in `outcomes.jsonl` needs
+  an exit status that nothing could have swallowed. Agents pipe or chain nearly every run, or
+  send it through `ana run`, so over 4,366 recorded runs it was `pass` or `fail` for none, and
+  the weekly trial (MEASUREMENT.md, addendum 4) would have ended without an outcome. Run lines
+  (now `v: 3`) also carry `seen`, which is `pass`, `fail` or `unknown` by the line the runner
+  prints when it is done, and `seen_by`, what that rests on. It is read the same way for a bare
+  run, a piped one and one through `ana run`, and it never settles a claim. The formats are
+  checked against 222 captured runs of cargo, pytest, unittest, node, npm, vitest, jest, mocha,
+  go, make, ctest, dart, flutter and gradle (`src/seen.rs`, `tests/runner_output.rs`).
 - The `shell_edit` line in `outcomes.jsonl` fired on a substring floor that counted every
   read-only `python3 - <<EOF` and every write to `/tmp`: 1,581 shell edits beside 300 tool
   edits on one machine. It now fires on the files a command writes (`surface::shell_writes`,
