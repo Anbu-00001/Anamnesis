@@ -69,6 +69,8 @@ pub(crate) struct Ended {
     pub broke: bool,
     /// There are closing lines, and each says that nothing was tested.
     pub empty: bool,
+    /// Something from outside stopped it, or a part of it ([`cut_short`]).
+    pub cut: bool,
 }
 
 /// Read what `out`, the output of `cmd`, says about the test run or runs it made.
@@ -103,7 +105,12 @@ pub fn read(cmd: &str, out: &str) -> Seen {
     } else {
         (r.runner.clone(), "runner")
     };
-    match (marks.iter().any(|m| m.bad()), marks.contains(&Mark::Pass)) {
+    let pass = marks.contains(&Mark::Pass);
+    // What was cut short has no end. A test that had failed by then still did.
+    if r.cut && !marks.contains(&Mark::Fail) {
+        return seen("unknown", if pass { "partial" } else { "none" });
+    }
+    match (marks.iter().any(|m| m.bad()), pass) {
         (true, true) if several => seen("unknown", "mixed"),
         // Behind `&&` the next run never starts, so its missing end says nothing.
         (true, false) if marks.len() < runs.sure => seen("unknown", "partial"),
@@ -181,7 +188,8 @@ pub(crate) struct Reader {
     counted: bool,
     /// The code under a build tool's tests did not compile.
     uncompiled: bool,
-    /// Something from outside stopped the run, so what it had not finished is unknown.
+    /// Something from outside stopped the run, so what it had not finished is unknown
+    /// ([`cut_short`]).
     cut: bool,
     /// What failed may be no test: unittest puts one of its own in the place of a module it
     /// cannot import, and ctest counts a test whose program was never built.
@@ -226,8 +234,7 @@ impl Reader {
         self.counted |= l.starts_with("> There were failing tests."); // gradle
         self.uncompiled |= l.starts_with("> Compilation failed; see the compiler ");
         self.unloaded |= l.contains("(unittest.loader._FailedTest") || l.contains("***Not Run");
-        // How cargo says that a test binary was killed: for want of memory, say.
-        self.cut |= l.ends_with("SIGKILL: kill)");
+        self.cut |= cut_short(l);
     }
 
     /// Whether `l` is a closing line, or a part of one. It is noted if so.
@@ -509,9 +516,9 @@ impl Reader {
         Ended {
             passed: has(Mark::Pass),
             failed,
-            broke: !(failed || self.cut)
-                && (has(Mark::Broken) || has(Mark::Stopped) && self.uncompiled),
+            broke: !failed && (has(Mark::Broken) || has(Mark::Stopped) && self.uncompiled),
             empty: !self.runner.is_empty() && self.runner.iter().all(|m| *m == Mark::Empty),
+            cut: self.cut,
         }
     }
 }
@@ -677,16 +684,56 @@ fn ctest(l: &str) -> Option<(u64, u64)> {
 /// `make: *** [Makefile:2: test] Error 1` and `Errors while running CTest`. Neither program adds
 /// a line below a pass, so in `| tail -3` these stand where the passing summary would have.
 fn stopped(l: &str) -> bool {
-    if l == "Errors while running CTest" {
-        return true;
-    }
-    let Some((who, rest)) = l.split_once(": *** [") else {
-        return false;
-    };
-    (who == "make" || who.starts_with("make[") && who.ends_with(']'))
-        && rest
-            .rsplit_once("] Error ")
-            .is_some_and(|(_, code)| code.trim().parse::<u64>().is_ok())
+    l == "Errors while running CTest"
+        || recipe_ended(l)
+            .and_then(|how| how.strip_prefix("Error "))
+            .is_some_and(|code| code.trim().parse::<u64>().is_ok())
+}
+
+/// What make itself says, behind its name and how deep it is nested: `make[1]: Nothing to be done
+/// for 'test'.`
+fn make_says(l: &str) -> Option<&str> {
+    let (who, says) = l.split_once(": ")?;
+    let nested = who.strip_prefix("make")?;
+    (nested.is_empty() || nested.starts_with('[') && nested.ends_with(']')).then_some(says)
+}
+
+/// How a recipe of make's ended that did not end well: `Error 1`, or a signal by its name, as in
+/// `make: *** [Makefile:2: test] Killed`.
+fn recipe_ended(l: &str) -> Option<&str> {
+    let (_, how) = make_says(l)?.strip_prefix("*** [")?.rsplit_once("] ")?;
+    Some(how)
+}
+
+/// Whether something outside the tests stopped the run or a part of it: Ctrl-C, a time limit, a
+/// kill for want of memory. As cargo says it of a test binary, or of the compiler; make, of a
+/// recipe; and pytest, of itself. A crash is the program's own doing and does not count.
+fn cut_short(l: &str) -> bool {
+    let by = |signals: [&str; 4]| signals.iter().any(|s| l.ends_with(s));
+    l.starts_with("process didn't exit successfully: `")
+        && by([
+            ", SIGHUP: hangup)",
+            ", SIGINT: terminal interrupt signal)",
+            ", SIGKILL: kill)",
+            ", SIGTERM: termination signal)",
+        ])
+        // The test binary was built and could not be started, for want of an emulator, say.
+        || l.starts_with("could not execute process `") && l.ends_with(" (never executed)")
+        || recipe_ended(l).is_some_and(|how| {
+            matches!(how, "Hangup" | "Interrupt" | "Killed" | "Terminated")
+                || matches!(how, "Error 124" | "Error 129" | "Error 130" | "Error 137" | "Error 143")
+        })
+        || l.starts_with("!!") && l.trim_matches(['!', ' ']) == "KeyboardInterrupt"
+}
+
+/// Whether `l` says that a test passed, or a package of go's: `ok 1 - adds` in TAP, `ok  \tpkg
+/// \t0.003s`. One that was skipped, and a file or package in which nothing ran, say `ok` as well.
+pub(crate) fn names_a_pass(l: &str) -> bool {
+    (l.starts_with("ok ") || l.starts_with("ok\t"))
+        && ![" # SKIP", " # TODO", "[no tests to run]"]
+            .iter()
+            .any(|w| l.contains(w))
+        && !names_a_file(l)
 }
 
 /// A failed test by name, as cargo, go, unittest, pytest and node print it. That is no answer by

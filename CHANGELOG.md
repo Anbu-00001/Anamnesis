@@ -14,7 +14,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   (now `v: 3`) also carry `seen`, which is `pass`, `fail` or `unknown` by the line the runner
   prints when it is done, and `seen_by`, what that rests on. It is read the same way for a bare
   run, a piped one and one through `ana run`, and it never settles a claim. The formats are
-  checked against 263 captured runs of cargo, pytest, unittest, node, npm, vitest, jest, mocha,
+  checked against 321 captured runs of cargo, pytest, unittest, node, npm, vitest, jest, mocha,
   go, make, ctest, dart, flutter and gradle (`src/seen.rs`, `tests/runner_output.rs`).
   Against 120 recorded runs set aside for the check, none of its 88 answers was wrong. The rest
   it calls `unknown`, and in piped bare runs those are mostly failures looked at in detail, so a
@@ -47,6 +47,25 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   `.venv/bin/python -m pytest`. `ana run` now looks past those to the runner, and holds the run to
   the runner's own rules. `ana add --check` reads the same way, and so refuses `timeout 5m true`
   and `env -u CI true`, whose programs it took to be `5m` and `CI`.
+- **A run that tested nothing was graded TRUE.** Most runners exit 0 when a filter matches no
+  test, and when every test is skipped, and a claim that the tests pass was settled by that. The
+  grader now goes by the line the runner ends with and leaves the claim open, also behind make
+  and npm. The same goes for `make test` beside a folder called `test` (`'test' is up to date.`),
+  for `npm test --if-present` where there is no script, and for a failed test that `|| true` in a
+  package's script let off. A program that is no known test runner keeps its own exit status.
+- **Commands that only list or build tests settle nothing**: `go test -c`, `make -n test`, `ctest
+  -N`, `vitest list`, `pytest --setup-plan`, `mvn test -DskipTests`. `pytest --setup-show` does
+  run them, and is graded again. The hook no longer takes `gradle build -x test` for a test run.
+- **A run stopped from outside was graded FALSE.** After Ctrl-C, a time limit, or a kill for want
+  of memory the claim now stays open, unless a test had failed by then. That is exit 129, 130, 137
+  and 143, 124 for a test run, and what cargo, make and pytest say of it under a status of their
+  own. So does exit 125, by which `env`, `nice` and `timeout` say that they failed themselves.
+- **A pinned script could hide how its tests ended.** `sh -c "cargo test | tail -3"` exits as
+  `tail` does, so that claim could only come out TRUE. `ana add --check` refuses such a script and
+  names the command that hides the run, and `ana run` leaves a claim pinned to one open. Scripts
+  that pass the status on, by `&&`, `set -e`, `pipefail` or `| grep -q FAILED`, work as before.
+- Test runs by `node --import tsx --test`, or with any other switch before `--test`, left no line
+  in the outcome log, and the reminder to pin a run did not see them. Neither did mocha's.
 - The two reports read that outcome. `crossover_report.py` and `audit_report.py` take a run's
   end from `graded`, else from `seen`, and leave out an `ana run` of something that is no known
   test runner, since run bare it leaves no line. The first opens with how many runs the log can

@@ -531,9 +531,10 @@ pub struct RunFacts {
     /// A runner saying no test ran: unittest's `NO TESTS RAN`, pytest's `collected 0
     /// items` or `no tests ran`, jest's `No tests found`, go's `[no test files]`.
     pub no_tests: bool,
-    /// Any runner's words for a test that passed: `3 passed`, go's `ok  pkg`, unittest's
-    /// `Ran 3 tests` followed by `OK`.
+    /// Any runner's words for a test that passed: `3 passed`, go's `ok  pkg`, TAP's `ok 1 - adds`.
     pub saw_pass: bool,
+    /// It printed something, whatever it was.
+    pub printed: bool,
     /// npm's own words for something it could not do, such as a missing `test` script.
     pub npm_error: bool,
     /// The lines the runner ended with, read as the outcome log reads them.
@@ -541,17 +542,21 @@ pub struct RunFacts {
 }
 
 /// Phrases that say no test ran at all.
-const NO_TESTS: [&str; 6] = [
+const NO_TESTS: [&str; 10] = [
     "no tests ran",
     "collected 0 items",
     "no tests collected",
     "no tests found",
     "[no test files]",
     "ran 0 tests",
+    "no test files found",                       // mocha, vitest
+    "no test files were passed",                 // dart
+    "does not appear to contain any test files", // flutter
+    "no test configuration file found",          // ctest
 ];
 
 /// Phrases that say the run itself went wrong, whatever the exit code.
-const ENV_ERRORS: [&str; 10] = [
+const ENV_ERRORS: [&str; 13] = [
     "command not found",
     "no such file or directory",
     "no module named",
@@ -562,6 +567,9 @@ const ENV_ERRORS: [&str; 10] = [
     "is not recognized as",
     "permission denied",
     "enoent",
+    "error: no such command: `",         // cargo
+    "unable to find executable: ",       // ctest
+    "start directory is not importable", // unittest
 ];
 
 impl RunFacts {
@@ -589,6 +597,7 @@ impl RunFacts {
         if l.is_empty() {
             return;
         }
+        self.printed = true;
         if let Some(rest) = l.strip_prefix("test result: ok.") {
             if let Some(n) = rest
                 .split(';')
@@ -629,13 +638,15 @@ impl RunFacts {
         if NO_TESTS.iter().any(|e| lower.contains(e)) {
             self.no_tests = true;
         }
-        if counts_before(&lower, "passed").any(|n| n > 0)
-            || l.starts_with("ok ")
-            || l.starts_with("ok\t")
-            || counts_before(&lower, "test").any(|n| n > 0) && lower.starts_with("ran ")
-        {
-            self.saw_pass = true;
+        // A make inside another, `make[1]: `, speaks for one folder of many.
+        if let Some(says) = l.strip_prefix("make: ") {
+            self.no_tests |= makes_no_test_run(says);
+            // A file that a target needs is another matter: that target is there, and cannot be made.
+            self.env_error |= says.starts_with("*** No targets")
+                || says.starts_with("*** No rule to make target ")
+                    && !says.contains(", needed by ");
         }
+        self.saw_pass |= counts_before(&lower, "passed").any(|n| n > 0) || seen::names_a_pass(l);
     }
 
     /// Fold another stream's facts into these (stdout and stderr are read separately).
@@ -647,9 +658,23 @@ impl RunFacts {
         self.env_error |= other.env_error;
         self.no_tests |= other.no_tests;
         self.saw_pass |= other.saw_pass;
+        self.printed |= other.printed;
         self.npm_error |= other.npm_error;
         self.closing.merge(&other.closing);
     }
+}
+
+/// The targets that are named for running tests, by custom.
+pub(crate) const TEST_TARGETS: [&str; 4] = ["test", "tests", "check", "ci"];
+
+/// make's words for a target it left alone: `'test' is up to date.`, as beside a folder of that
+/// name, and `Nothing to be done for 'check'.` Version 3.81 opens the quote with a backquote.
+fn makes_no_test_run(says: &str) -> bool {
+    let target = says.strip_suffix(" is up to date.").or_else(|| {
+        says.strip_prefix("Nothing to be done for ")?
+            .strip_suffix('.')
+    });
+    target.is_some_and(|t| TEST_TARGETS.contains(&t.trim_matches(['\'', '`'])))
 }
 
 /// How many tests a run's output says passed: cargo's `test result: ok. N passed` lines
@@ -683,18 +708,22 @@ fn counts_before<'a>(text: &'a str, word: &'a str) -> impl Iterator<Item = u64> 
 
 /// Flags that make a test command not run any test, by exact match or by prefix.
 const NON_RUNNING_EXACT: [&str; 3] = ["--co", "-h", "-V"];
-const NON_RUNNING_PREFIX: [&str; 11] = [
+const NON_RUNNING_PREFIX: [&str; 15] = [
     "--no-run",
     "--collect-only",
+    "--collectonly",
+    "--cache-show",
     "--help",
     "--version",
     "--list",
     "-list",
-    "--setup-",
+    "--setup-only", // but `--setup-show` runs them
+    "--setup-plan",
     "--fixtures",
     "--markers",
     "--trace-config",
     "--dry-run",
+    "--showConfig", // jest
 ];
 
 /// Environment variables that cannot change whether, or which, tests run. Anything else
@@ -775,15 +804,69 @@ fn is_plain_cd(segment: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || "._/~+-".contains(c))
 }
 
-/// The runner a command line starts, from its words. Shared by the hook, which reads
-/// them out of a shell command, and `ana run`, which is handed them directly.
 /// Whether any word is a flag that makes the command not run a test (`--no-run`, `--help`).
+///
+/// The short ones mean something else to another runner: `-n` is how many processes pytest-xdist
+/// starts, and to dart the name of a test. So those go by the runner, from its own `--help`.
 pub(crate) fn has_non_running_flag(t: &[&str]) -> bool {
+    let has = |flags: &[&str]| t.iter().any(|w| flags.contains(w));
     t.iter().any(|w| {
         NON_RUNNING_EXACT.contains(w) || NON_RUNNING_PREFIX.iter().any(|p| w.starts_with(p))
-    })
+    }) || match t {
+        // What follows `-args` is for the test binary.
+        ["go", "test", rest @ ..] => rest
+            .iter()
+            .take_while(|w| **w != "-args")
+            .any(|w| matches!(*w, "-c" | "-n")),
+        ["make", ..] => has(&[
+            "-n",
+            "--just-print",
+            "--recon",
+            "-q",
+            "--question",
+            "-t",
+            "--touch",
+        ]),
+        ["ctest", ..] => {
+            has(&["-N", "--print-labels"]) || t.iter().any(|w| w.starts_with("--show-only"))
+        }
+        ["vitest", "list", ..] | [_, "vitest", "list", ..] | [_, "exec", "vitest", "list", ..] => {
+            true
+        }
+        ["gradle" | "./gradlew" | "gradlew", rest @ ..] => gradle_tests(rest) == (true, true),
+        // maven.apache.org/surefire/maven-surefire-plugin/examples/skipping-tests.html, and to
+        // Maven a property without a value is true (MavenCli.java).
+        ["mvn" | "mvnw" | "./mvnw", ..] => {
+            has(&["test"])
+                && t.iter().any(|w| {
+                    let on = w
+                        .strip_prefix("-DskipTests")
+                        .or(w.strip_prefix("-Dmaven.test.skip"));
+                    matches!(on, Some("" | "=true"))
+                })
+        }
+        _ => false,
+    }
 }
 
+/// Whether gradle is asked for its `test` task, and whether it is told to leave that task out:
+/// `gradle build -x test` is everything but the tests.
+fn gradle_tests(args: &[&str]) -> (bool, bool) {
+    let (mut asked, mut left_out) = (false, false);
+    let mut args = args.iter();
+    while let Some(w) = args.next() {
+        match *w {
+            "test" => asked = true,
+            "-x" | "--exclude-task" => left_out |= args.next() == Some(&"test"),
+            "-xtest" | "--exclude-task=test" => left_out = true,
+            _ => {}
+        }
+    }
+    (asked, left_out)
+}
+
+/// The runner a command line starts, from its words. Shared by the hook, which reads
+/// them out of a shell command, and `ana run`, which is handed them directly.
 pub(crate) fn runner_of(t: &[&str]) -> Option<Runner> {
     if has_non_running_flag(t) {
         return None;
@@ -809,11 +892,10 @@ pub(crate) fn runner_of(t: &[&str]) -> Option<Runner> {
         | ["python" | "python3", "-m", "pytest", ..]
         | ["npx" | "pnpx" | "bunx", "jest" | "vitest" | "pytest", ..]
         | ["go" | "flutter" | "dart", "test", ..] => Some(Runner::Other),
-        ["gradle" | "./gradlew" | "gradlew" | "mvn" | "./mvnw", rest @ ..]
-            if rest.contains(&"test") =>
-        {
+        ["gradle" | "./gradlew" | "gradlew", rest @ ..] if gradle_tests(rest).0 => {
             Some(Runner::Other)
         }
+        ["mvn" | "mvnw" | "./mvnw", rest @ ..] if rest.contains(&"test") => Some(Runner::Other),
         _ => None,
     }
 }
@@ -878,36 +960,59 @@ pub enum RunJudgement {
     NotGraded(&'static str),
 }
 
-/// What holds for every command, test runner or not, before its exit status is looked at.
-fn judge_any(code: i64, facts: &RunFacts) -> Option<RunJudgement> {
+const STOPPED: &str = "it was stopped before it ended";
+
+/// What holds for every command before its exit status is looked at. `tests`: whether there is a
+/// test run in it that is known here. A program that is not may mean something else by its status
+/// or its words: a script pinned to "without the data, both tests are skipped" printed `OK
+/// (skipped=2)`, exited 0, and was right.
+fn judge_any(code: i64, facts: &RunFacts, tests: bool) -> Option<RunJudgement> {
+    let not = |why| Some(RunJudgement::NotGraded(why));
     let ended = facts.closing.ended();
-    if code != 0 && ended.failed {
-        return Some(RunJudgement::Failed);
+    match code {
+        0 => {}
+        _ if ended.failed => return Some(RunJudgement::Failed),
+        // A shell's word for a program that is not there, or that it may not run, and what `env`,
+        // `nice`, `timeout` and npm pass on. The shell calls it `not found`, or `inaccessible or
+        // not found`, or nothing that can be read. 125 is `env`, `nice` or `timeout` failing
+        // itself (their manual).
+        125..=127 => return not("a program in it could not be started"),
+        // 128 and the number of a signal: a hangup, Ctrl-C, a kill for want of memory, a polite
+        // request. `timeout` gives 124, and around a program not known here the limit may be what
+        // was claimed.
+        129 | 130 | 137 | 143 => return not(STOPPED),
+        124 if tests => return not(STOPPED),
+        _ if ended.cut => return not(STOPPED),
+        _ => {}
     }
-    // A shell's word for a program that is not there, or that it may not run, and what `env`,
-    // `nice`, `timeout` and npm pass on. The shell calls it `not found`, or `inaccessible or not
-    // found`, or nothing that can be read.
-    if matches!(code, 126 | 127) {
-        return Some(RunJudgement::NotGraded(
-            "a program in it could not be started",
-        ));
-    }
-    // `go test ./...` in a module without tests prints `[no test files]` and exits 0; that
-    // passed nothing. Mixed output (`ok` for one package) still passes.
-    if facts.no_tests && !(facts.saw_pass || facts.fail_marker || facts.cargo_failed || ended.broke)
-    {
-        return Some(RunJudgement::NotGraded("the runner says no test ran"));
+    // `go test ./...` in a module without tests prints `[no test files]` and exits 0, and most
+    // runners exit 0 as well when a filter matches no test or every test is skipped. That passed
+    // nothing. Mixed output (`ok` for one package) still passes.
+    let seen = facts.saw_pass || facts.fail_marker || facts.cargo_failed;
+    if (tests && ended.empty || facts.no_tests) && !(seen || ended.passed || ended.broke) {
+        return not("the runner says no test ran");
     }
     None
 }
 
+/// A test run that ended with 0. `|| true` in a package's script, or a `-` before the recipe in a
+/// makefile, let a failed test off.
+fn ended_well(facts: &RunFacts) -> RunJudgement {
+    let ended = facts.closing.ended();
+    if ended.failed && !ended.passed {
+        RunJudgement::NotGraded("a test failed, and it exited 0 all the same")
+    } else {
+        RunJudgement::Passed
+    }
+}
+
 /// Judge a finished run of `runner` from its exit `code` and what its output showed.
 fn judge(runner: Runner, code: i64, facts: &RunFacts) -> RunJudgement {
-    if let Some(answer) = judge_any(code, facts) {
+    if let Some(answer) = judge_any(code, facts, true) {
         answer
     } else if code == 0 {
         if runner.confirms_pass(facts) {
-            RunJudgement::Passed
+            ended_well(facts)
         } else {
             RunJudgement::NotGraded("no test was seen to pass")
         }
@@ -933,7 +1038,8 @@ fn judge(runner: Runner, code: i64, facts: &RunFacts) -> RunJudgement {
 /// that only lists or builds them (`--collect-only`, `--no-run`), one whose runner says
 /// no test ran (unittest exits 5 with `NO TESTS RAN`), or one that never started
 /// (`No module named pytest`, `command not found`). An audit of 0.5.0 found each of
-/// those graded FALSE, a failure that did not happen.
+/// those graded FALSE, a failure that did not happen. Nor does it grade a script that hides how
+/// the test run in it ended ([`crate::check::hidden_by`]).
 pub fn judge_run(argv: &[String], code: i64, facts: &RunFacts) -> RunJudgement {
     // `nice cargo test nosuch` is `cargo test nosuch`, and gets no better grade for it.
     let words = crate::check::effective(argv);
@@ -941,7 +1047,11 @@ pub fn judge_run(argv: &[String], code: i64, facts: &RunFacts) -> RunJudgement {
     if has_non_running_flag(&toks) {
         return RunJudgement::NotGraded("that command lists or builds tests without running them");
     }
-    match runner_of(&toks) {
+    if crate::check::hidden_by(&words).is_some() {
+        return RunJudgement::NotGraded("its last command hides how the test run in it ended");
+    }
+    let runner = runner_of(&toks);
+    match runner {
         Some(Runner::Cargo) => return judge(Runner::Cargo, code, facts),
         // A runner that ended well needs no words for it. yarn and pnpm run a script as npm does,
         // but what they print when they cannot is not known here, so a pass has to show as well.
@@ -951,10 +1061,18 @@ pub fn judge_run(argv: &[String], code: i64, facts: &RunFacts) -> RunJudgement {
             return judge(Runner::Other, code, facts)
         }
         Some(Runner::Npm) if facts.npm_error => return judge(Runner::Npm, code, facts),
+        Some(Runner::Npm) if toks.contains(&"--if-present") && !facts.printed => {
+            return RunJudgement::NotGraded("npm found no script to run")
+        }
         _ => {}
     }
-    if let Some(answer) = judge_any(code, facts) {
+    let its_own = runner.is_some() || crate::pin::other_runner(&toks).is_some();
+    let in_script = crate::pin::script_at(&toks).and_then(|at| toks.get(at));
+    let tests = its_own || in_script.is_some_and(|s| crate::pin::runs_in(s).all > 0);
+    if let Some(answer) = judge_any(code, facts, tests) {
         answer
+    } else if code == 0 && its_own {
+        ended_well(facts)
     } else if code == 0 {
         RunJudgement::Passed
     } else if facts.env_error && (!facts.fail_marker || facts.closing.ended().broke) {

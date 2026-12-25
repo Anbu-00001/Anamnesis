@@ -20,6 +20,7 @@ use serde_json::{json, Value};
 
 use crate::hook::{
     assignment, dirs_counters, has_non_running_flag, is_ana_run, project_slug, runner_of, sanitize,
+    TEST_TARGETS,
 };
 use crate::model::{Claim, Ledger};
 use crate::{store, untrusted};
@@ -69,10 +70,16 @@ pub(crate) fn audit_drawn(session: &str, prompt: u64, p: f64) -> bool {
 /// Cutting inside quotes would find a runner in `echo "a | cargo test"`, and a reminder
 /// that fires on an `echo` or a `git commit -m "fix the jest config"` is worse than none.
 fn segments(cmd: &str) -> Vec<String> {
-    let mut out = vec![String::new()];
+    cut_up(cmd).into_iter().map(|(_, seg)| seg).collect()
+}
+
+/// The [`segments`] of a shell line, each with the character it was cut off at before it. `&&`
+/// leaves an empty one between its two.
+fn cut_up(cmd: &str) -> Vec<(char, String)> {
+    let mut out = vec![('\n', String::new())];
     let (mut single, mut double, mut escaped) = (false, false, false);
     for c in cmd.chars() {
-        let cur = out.last_mut().expect("never empty");
+        let cur = &mut out.last_mut().expect("never empty").1;
         if escaped {
             cur.push(c);
             escaped = false;
@@ -93,7 +100,7 @@ fn segments(cmd: &str) -> Vec<String> {
             }
             // The end of a line after `;`, `&&` or nothing ends no segment of its own.
             '\n' if !single && !double && cur.trim().is_empty() => {}
-            '|' | ';' | '&' | '\n' if !single && !double => out.push(String::new()),
+            '|' | ';' | '&' | '\n' if !single && !double => out.push((c, String::new())),
             _ => cur.push(c),
         }
     }
@@ -119,7 +126,7 @@ fn runner_label(toks: &[&str]) -> &'static str {
 /// Test commands the grader's own matcher does not parse but a reminder should still catch:
 /// pinning works for any command, judged by its exit status. The person works across stacks,
 /// and a runner the reminder does not know is a run it never sees.
-fn other_runner(t: &[&str]) -> Option<&'static str> {
+pub(crate) fn other_runner(t: &[&str]) -> Option<&'static str> {
     match t {
         ["dotnet" | "deno", "test", ..] => Some("dotnet"),
         ["bundle", "exec", "rspec" | "rake", ..]
@@ -132,7 +139,9 @@ fn other_runner(t: &[&str]) -> Option<&'static str> {
         [var, "-m", "pytest" | "unittest", ..] if var.trim_start_matches('"').starts_with('$') => {
             Some("python")
         }
-        ["node", "--test", ..]
+        ["node", rest @ ..] if starts_node_tests(rest) => Some("node"),
+        ["mocha", ..]
+        | ["npx" | "pnpx" | "bunx", "mocha", ..]
         | ["pnpm" | "yarn" | "bun", "jest" | "vitest", ..]
         | ["pnpm" | "yarn" | "bun", "exec", "jest" | "vitest", ..] => Some("node"),
         ["npm" | "pnpm" | "yarn" | "bun", "run" | "run-script", script, ..]
@@ -141,13 +150,28 @@ fn other_runner(t: &[&str]) -> Option<&'static str> {
             Some("node")
         }
         ["ctest", ..] => Some("c"),
-        ["make", target, ..] | ["just", target, ..]
-            if matches!(*target, "test" | "tests" | "check" | "ci") =>
-        {
+        ["make", target, ..] | ["just", target, ..] if TEST_TARGETS.contains(target) => {
             Some("make")
         }
         _ => None,
     }
+}
+
+/// Whether node is told to run tests: `--test` among the switches before the first file. Behind a
+/// file's name it is that program's own.
+fn starts_node_tests(args: &[&str]) -> bool {
+    let mut args = args.iter();
+    while let Some(w) = args.next() {
+        match *w {
+            "--test" => return true,
+            "-r" | "--require" | "--import" | "--loader" | "--experimental-loader" => {
+                args.next();
+            }
+            w if w.starts_with('-') => {}
+            _ => break,
+        }
+    }
+    false
 }
 
 /// `cmd` with redirections that contain `&` blanked, so `segments` does not cut at them, and
@@ -356,6 +380,73 @@ pub(crate) fn script_at(toks: &[&str]) -> Option<usize> {
         }
         at += 1 + usize::from(t.ends_with('o'));
     }
+}
+
+/// The last command of a script that runs tests, if the script's exit status is that command's and
+/// says nothing of how they went: `tail` in `pytest | tail -3`, `echo` in `cargo test; echo done`,
+/// `true` in `make test || true`. Behind `&&`, under `set -e` and, in a pipe, under `set -o
+/// pipefail` a run that failed still ends the script badly. `flags` are those the shell got.
+pub(crate) fn hides_a_run(flags: &[&str], script: &str) -> Option<String> {
+    let mut commands = Vec::new(); // each with the whole operator before it
+    let mut op = String::new();
+    for (c, seg) in cut_up(&flat(script)) {
+        op.push(c);
+        if !seg.trim().is_empty() {
+            commands.push((std::mem::take(&mut op), seg));
+        }
+    }
+    let mut options = flags.to_vec();
+    for (_, seg) in &commands {
+        let w = words(seg);
+        if w.first() == Some(&"set") {
+            options.extend(w);
+        }
+    }
+    let pipefail = options.contains(&"pipefail");
+    let errexit = options
+        .iter()
+        .any(|w| *w == "errexit" || w.starts_with('-') && !w.starts_with("--") && w.contains('e'));
+    while let Some((op, last)) = commands.pop() {
+        let all = words(&last);
+        let name = only_shows(command_in(&all))?;
+        let heard = match op.as_str() {
+            "&&" => true,
+            "|" | "|&" => pipefail,
+            ";" => errexit,
+            _ => false,
+        };
+        if !heard {
+            return (runs_in(script).all > 0).then(|| name.to_string());
+        }
+    }
+    None
+}
+
+/// The name of a command that ends well whatever came before it, because it shows something or
+/// clears up. What agents write after a test run is nearly always one of these. A command that
+/// looks for something and says so by its status (`grep -q`, `test`, `git diff --exit-code`) is a
+/// check of its own, and so is any program not known here.
+fn only_shows<'a>(toks: &[&'a str]) -> Option<&'a str> {
+    const SHOWS: [&str; 29] = [
+        "tail", "head", "cat", "tee", "less", "more", "cut", "sort", "uniq", "wc", "sed", "tr",
+        "nl", "fold", "column", "ls", "echo", "printf", "true", ":", "date", "sleep", "pwd", "cd",
+        "rm", "cp", "mv", "mkdir", "kill",
+    ];
+    let (first, args) = toks.split_first()?;
+    let name = program(first);
+    let quiet = |a: &&str| {
+        matches!(*a, "--quiet" | "--silent")
+            || a.starts_with('-') && !a.starts_with("--") && a.contains('q')
+    };
+    let shows = match name {
+        "exit" => args == ["0"],
+        "wait" => args.is_empty(),
+        "grep" | "egrep" | "fgrep" | "rg" => !args.iter().any(quiet),
+        "git" => !args.contains(&"--exit-code") && !args.contains(&"--quiet"),
+        "awk" => !args.iter().any(|a| a.contains("exit")),
+        _ => SHOWS.contains(&name),
+    };
+    shows.then_some(name)
 }
 
 /// What `toks` runs, whatever it is wrapped in and wherever the program lies: `nice -n 5

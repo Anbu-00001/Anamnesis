@@ -138,20 +138,23 @@ What is graded, and what is deliberately not:
   says it could not grade it and that resolving it is then on your word. The cost is that
   a command with a quoted argument, `pytest -k "not slow"`, is not graded by the hook;
   `ana run`, below, takes quotes.
-- **A failure needs evidence of a failed suite**, not just a failure code. For cargo,
-  exit 101 plus output that says a test failed or the code did not compile (cargo exits
-  101 for a missing manifest too). For every other runner, exit 1 plus the runner's own
-  words for a failure (`1 failed`, `--- FAIL`, `Tests: 1 failed`) and none of the words for a
-  run that never started (`command not found`, `No module named`, `no test specified`).
+- **A failure needs evidence of a failed suite**, not just a failure code. A bad status with a
+  closing line that counts a failed test (`1 failed`, `FAILED (failures=1)`, `# fail 2`) is
+  enough. Without one, cargo needs exit 101 and output that says the code did not compile (it
+  exits 101 for a missing manifest too), and every other runner exit 1, its own words for a
+  failure (`--- FAIL`, `FAIL src/a.test.js`) and none of the words for a run that never started
+  (`command not found`, `No module named`, `no test specified`). A run that something outside
+  ended, by Ctrl-C, a time limit or for want of memory, has failed no test by that.
 - **A pass needs a test to have visibly passed.** For cargo, a `test result: ok. N
-  passed` with N above 0, summed across every test binary: a filter that matches nothing,
-  or output hidden by `> log`, is not graded.
+  passed` with N above 0, summed across every test binary, and for the others their own
+  words. A filter that matches nothing, a suite with every test skipped, or output hidden by
+  `> log` is not graded.
 
 What it cannot do. The exit status says the command passed, not that the claim was
 about the right command: an agent that logs "the tests pass" and then runs one narrow
-test can settle it with that. It also cannot tell a runner that exits 0 without running
-anything, outside cargo. Treat `resolved_by: "auto"` as "a test command exited the way
-it says", not as proof of the whole claim.
+test can settle it with that. Nor does every runner say when it tested nothing: go prints
+`ok` for a package whose tests were all skipped. Treat `resolved_by: "auto"` as "a test
+command exited the way it says", not as proof of the whole claim.
 
 ### Pinning a claim to a command
 
@@ -173,8 +176,10 @@ pinned claim alone. The command's own exit code is `ana`'s, so `ana run <id> --
 cargo test` can stand in for `cargo test`. Over MCP, `predict` takes the same `check`.
 The pinned line is split into words as a shell would (quotes work, nothing is expanded)
 and compared word for word, so `--check 'pytest -k "not slow"'` is settled by
-`ana run <id> -- pytest -k "not slow"`. A runner is judged by the same evidence rules as
-above, however much it printed.
+`ana run <id> -- pytest -k "not slow"`. A runner is judged by the rules above, also behind
+`nice`, `env A=1`, `timeout 600` or `sh -c "one command"`, but it needs no words for a pass: this
+status is its own. A script that hides how its tests ended is refused as a check. `sh -c "cargo
+test | tail -3"` exits as `tail` does, and could only ever say TRUE.
 
 The pinned text is only compared, never executed: a ledger holds words anyone can have
 written, and a command read from one would be remote code execution by import. A
@@ -183,8 +188,8 @@ locked while the command runs, because a test run can take minutes.
 
 What it does not do: it cannot make an agent pin a command, or run it. An unrun check
 is an ungraded claim, priced into the evidence test and counted as a backlog like any
-other. And the pinned command is still whatever the claim-maker chose: pinning `true`
-settles a claim with `true`.
+other. And the pinned command is still whatever the claim-maker chose: `--check true` is
+refused, but a suite too narrow to fail still passes.
 
 "Why would I trust a self-graded ledger?" is the first fair objection to this whole
 idea. This is the part of the answer that is a number: the report shows what

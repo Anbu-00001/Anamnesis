@@ -400,6 +400,27 @@ fn graded_command(name: &str, command: &str) -> bool {
     graded
 }
 
+/// To gradle `-x test` means everything but the tests, and Maven has properties for that. The word
+/// `test` anywhere in the command used to be enough.
+#[test]
+fn a_build_told_to_leave_its_tests_out_settles_no_claim_on_them() {
+    for (cmd, graded) in [
+        ("gradle build -x test", false),
+        ("./gradlew build -xtest", false),
+        ("gradle build --exclude-task test", false),
+        ("gradle build --exclude-task=test", false),
+        ("gradle test -x test", false),
+        ("gradle test", true),
+        ("gradle test -x lint", true),
+        ("mvn test -DskipTests", false),
+        ("./mvnw -Dmaven.test.skip=true test", false),
+        ("mvn test", true),
+        ("mvn test -DskipTests=false", true),
+    ] {
+        assert_eq!(graded_command("left_out", cmd), graded, "{cmd}");
+    }
+}
+
 /// `cd #x && cargo test`: `#` starts a comment, so bash runs `cd` and never cargo, and
 /// exits 0. `cd .&exit && cargo test` backgrounds the `cd` and then runs `exit`. The
 /// matcher only counted the tokens of a `cd` segment and checked `&` in the last one.
@@ -424,6 +445,35 @@ fn a_cd_segment_cannot_hide_an_operator() {
     // The honest forms still grade.
     assert!(graded_command("cdok", "cd /work/project && cargo test"));
     assert!(graded_command("cdok2", "cd tiny && cargo test -q"));
+}
+
+/// Many packages' test scripts speak TAP and end without a word on how many passed. Each test
+/// says `ok`, and so does one that was skipped or is still to be written.
+#[test]
+fn a_script_that_speaks_tap_passes_by_the_tests_it_names() {
+    for (i, (line, graded)) in [
+        ("ok 1 - adds", true),
+        ("ok 1 - adds # SKIP not on this machine", false),
+        ("ok 1 - adds # TODO", false),
+        // `node --test || true`
+        (
+            "ok 1 - adds\nnot ok 2 - subtracts\n# pass 1\n# fail 1",
+            false,
+        ),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let s = setup(&format!("tap{i}"));
+        finished(
+            &s,
+            "npm test",
+            0,
+            &format!("TAP version 13\n{line}\n1..1\n"),
+        );
+        assert_eq!(resolution(&s).is_some(), *graded, "{line}");
+        let _ = fs::remove_dir_all(&s.dir);
+    }
 }
 
 /// Claude Code returns a background Bash call at once with empty output. A suite that
@@ -570,15 +620,13 @@ fn a_cargo_pass_needs_to_have_run_a_test() {
 /// their passes.
 #[test]
 fn the_hook_grades_a_captured_run_as_it_ended_or_leaves_it_open() {
-    const GRADED_WRONG: [&str; 6] = [
+    const GRADED_WRONG: [&str; 4] = [
         // go says `ok` when every test was skipped, and when it was asked for benchmarks only.
         "go-all-tests-skipped",
         "go-bench-no-benchmarks",
-        // Nothing was tested, and the output says so in words that are not read yet.
-        "go-count-0",
-        "go-run-zzz-matches-nothing",
-        "npm-test-name-zzz-fail",
-        "npm-test-name-zzz-pass",
+        // The runner counts a test that something killed as one that failed.
+        "go-test-killed",
+        "jest-worker-killed",
     ];
     let s = setup("captured");
     let open = fs::read_to_string(&s.ledger).unwrap();
@@ -599,7 +647,7 @@ fn the_hook_grades_a_captured_run_as_it_ended_or_leaves_it_open() {
     let _ = fs::remove_dir_all(&s.dir);
     wrong.sort();
     assert_eq!(wrong, GRADED_WRONG);
-    assert_eq!(graded, [26, 63], "passes and failures graded");
+    assert_eq!(graded, [22, 66], "passes and failures graded");
 }
 
 /// nextest exits 100 on a failed run and prints a summary, not `test result: FAILED`, so

@@ -123,6 +123,14 @@ pub(crate) fn effective(words: &[String]) -> Vec<String> {
     toks.into_iter().map(String::from).collect()
 }
 
+/// What hides how a test run ended in the script that `run`, as [`effective`] gives it, hands to a
+/// shell ([`pin::hides_a_run`]). It asks both when the check is pinned and when it is graded.
+pub(crate) fn hidden_by(run: &[String]) -> Option<String> {
+    let toks: Vec<&str> = run.iter().map(String::as_str).collect();
+    let at = pin::script_at(&toks)?;
+    pin::hides_a_run(&toks[1..at], toks.get(at)?)
+}
+
 /// A command as it is pinned: trimmed, kept as typed, and refused if it is empty, spans
 /// lines, has an unbalanced quote, or is longer than anyone would type.
 pub fn pin(raw: &str) -> Result<String, String> {
@@ -161,6 +169,11 @@ pub fn pin(raw: &str) -> Result<String, String> {
     {
         return Err(format!(
             "--check `{program}` settles nothing: it exits the same way whatever happened. Pin the command that would fail if you were wrong, such as `cargo test`."
+        ));
+    }
+    if let Some(last) = hidden_by(&run) {
+        return Err(format!(
+            "--check settles nothing: a script exits as its last command does, and `{last}` hides how the test run before it ended. Pin the test run by itself."
         ));
     }
     Ok(t.to_string())

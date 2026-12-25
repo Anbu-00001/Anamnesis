@@ -133,6 +133,9 @@ not the same as knowing how sure to be (calibration).** The report shows both.
   shares the hook's runner rules). The hook leaves a pinned claim to `ana run`. `effective` is
   what a command comes down to, past `nice`, `env A=1` and `sh -c "one command"`: both the
   refusal of a check that cannot fail and the grade go by it, since agents wrap most runs.
+  `hidden_by` finds a script that ends in a command of its own (`cargo test | tail -3`) and so can
+  only ever say TRUE. The rules for a known test run (nothing tested, stopped, a failure let off)
+  do not reach a program that is not one: its status is its author's.
 - [src/demo.rs](src/demo.rs) — the fictional demo ledger, shared by `ana demo` and
   `examples/seed.rs` so they cannot drift.
 - [src/model.rs](src/model.rs) — domain types + serde. `Claim` is a palimpsest

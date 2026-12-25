@@ -637,6 +637,16 @@ fn real_test_commands_the_second_logger_still_missed_are_seen() {
             "pytest",
         ),
         ("timeout 200 node --test test/core.test.js", "node"),
+        // With a switch before `--test`, most runs had left no line of any kind.
+        (
+            "node --experimental-test-module-mocks --test test/a.test.js | grep '^#'",
+            "node",
+        ),
+        ("node --test-reporter=dot --import tsx --test", "node"),
+        ("node -r ./setup.js --test test", "node"),
+        ("node --require ./setup.js --test test", "node"),
+        ("node --loader tsx --test", "node"),
+        ("node --experimental-loader ./hooks.mjs --test", "node"),
         ("uv run pytest -q", "pytest"),
         ("npm run test:unit", "node"),
         ("ctest --output-on-failure", "c"),
@@ -694,6 +704,9 @@ fn commands_that_only_look_like_runs_stay_out_of_the_log() {
         "x=$(git rev-parse HEAD)",
         "if [ -f pytest.ini ]; then echo yes; fi",
         "node --version",
+        "node tools/run.js --test",
+        "node --import tsx tools/run.js --test",
+        "node -r --test tools/run.js", // the name of what to load
     ] {
         let out = hook(&s, "pre-tool", &payload("l", cmd), true);
         assert!(out.trim().is_empty(), "{cmd}: {out}");

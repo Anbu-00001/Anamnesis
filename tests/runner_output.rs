@@ -6,7 +6,7 @@
 //! output alone (`seen`). The reading may miss an answer. It may not invent one, and it may
 //! not find failures more easily than passes, because a trial counts them.
 
-use anamnesis::check::split_command;
+use anamnesis::check::{pin, split_command};
 use anamnesis::hook::{judge_run, RunFacts, RunJudgement};
 use anamnesis::seen::{read, Seen};
 use std::path::Path;
@@ -69,7 +69,7 @@ fn outcome(cmd: &str, out: &str) -> &'static str {
 #[test]
 fn every_captured_run_is_read_as_recorded() {
     let runs = captured();
-    assert!(runs.len() >= 263, "only {} runs were read", runs.len());
+    assert!(runs.len() >= 321, "only {} runs were read", runs.len());
     for r in &runs {
         assert_eq!(read(&r.cmd, &r.out), r.seen, "{}: `{}`", r.name, r.cmd);
     }
@@ -77,7 +77,7 @@ fn every_captured_run_is_read_as_recorded() {
 
 /// Where the output says something other than what happened, the reader is wrong with it.
 /// These are the ones known; a new one has to be named here.
-const MISREAD: [&str; 8] = [
+const MISREAD: [&str; 9] = [
     // The test itself printed `test result: FAILED. 0 passed; 3 failed;` under --nocapture.
     "cargo-fake-summary-nocapture",
     // go prints `ok` for a package whose every test was skipped, only listed or filtered out
@@ -85,14 +85,14 @@ const MISREAD: [&str; 8] = [
     "go-all-tests-skipped",
     "go-list-dot",
     "go-bench-no-benchmarks",
-    // Interrupted after two tests, and pytest's last line says `2 passed`.
-    "pytest-keyboard-interrupt",
     // `BUILD FAILED`, before any test: a library could not be fetched.
     "gradle-library-not-there",
-    // `error: test failed`, says cargo of a test binary that it could not start, or that
-    // something killed.
-    "cargo-emulator-missing",
-    "cargo-test-killed",
+    // Something outside killed the test, and its runner counts that as one that failed. Not one
+    // of the 7,464 recorded commands with a test run in them met this.
+    "ctest-test-killed",
+    "go-test-killed",
+    "jest-worker-killed",
+    "node-file-killed",
 ];
 
 #[test]
@@ -207,9 +207,9 @@ const VIEWS: [View; 13] = [
     ("grep BUILD", |l| l.contains("BUILD")),
 ];
 
-/// Runs in which nothing was tested, and whose totals look like those of one small test once a
-/// filter has taken away the line that says so.
-const LOOKS_LIKE_A_RUN: [&str; 8] = [
+/// Runs in which nothing was tested, or not to the end, and whose totals look like those of a
+/// small run once a filter has taken away the line that says so.
+const LOOKS_LIKE_A_RUN: [&str; 15] = [
     // node counts a file without tests as one that passed, and names the file above.
     "node-file-without-tests",
     "node-name-pattern-matches-nothing",
@@ -220,6 +220,15 @@ const LOOKS_LIKE_A_RUN: [&str; 8] = [
     "gradle-no-test-sources",
     "gradle-tests-zzz",
     "ctest-no-tests-error",
+    // `error: test failed` without `(signal: 9, SIGKILL: kill)`, `1 passed` without
+    // `KeyboardInterrupt`: what cut the run short is on another line.
+    "cargo-emulator-missing",
+    "cargo-test-killed",
+    "cargo-test-stopped-by-HUP",
+    "cargo-test-stopped-by-INT",
+    "cargo-test-stopped-by-TERM",
+    "pytest-interrupted",
+    "pytest-keyboard-interrupt",
 ];
 
 /// Failures whose one line of bad news the filter leaves out.
@@ -627,7 +636,8 @@ fn grade(argv: &[String], code: i64, facts: &RunFacts) -> &'static str {
 }
 
 fn graded(r: &Run) -> &'static str {
-    let argv = if r.typed.contains(['|', ';', '&', '$', '=', '*']) {
+    let shells_work = r.typed.contains(['|', ';', '&', '$', '=', '*']);
+    let argv = if shells_work && !r.typed.starts_with("bash ") {
         ["bash", "-c", &r.typed].map(String::from).to_vec()
     } else {
         split_command(&r.typed).unwrap()
@@ -635,79 +645,24 @@ fn graded(r: &Run) -> &'static str {
     grade(&argv, r.code, &r.facts)
 }
 
-/// Graded wrong so far, nearly all of them runs that tested nothing or that a pipe or a signal
-/// cut short. The fixes that follow take them off this list.
-const NOT_YET: [&str; 63] = [
-    "cargo-pipe-tail-fail",
-    "cargo-unknown-subcommand",
-    "dart-pipe-tail-fail",
-    "dart-skip-only",
-    "gradle-no-test-sources",
-    "gradle-pipe-tail-fail",
+/// Where the grade is not what the run deserves. As with the reader, a new one has to be named here,
+/// and one that comes right has to go.
+const GRADED_WRONG: [&str; 6] = [
+    // go says `ok`, as above.
     "go-all-tests-skipped",
-    "go-run-zzz-matches-nothing",
-    "go-count-0",
-    "go-c-compile-only",
     "go-bench-no-benchmarks",
-    "make-target-missing",
-    "make-folder-named-test",
-    "make-no-makefile",
-    "make-n-dry-run",
-    "make-recipe-killed-kill9",
-    "make-minus-ignores-failure",
-    "make-check-nothing-to-do",
-    "ctest-no-tests-defined",
-    "ctest-R-matches-nothing",
-    "ctest-N-list-only",
-    "ctest-program-missing",
-    "ctest-no-tests-error",
-    "ctest-never-configured-with-cmakelists",
-    "ctest-never-configured-empty-folder",
-    "make-recipe-sleeps-5s-timeout-1",
-    "go-fail-pipe-tail3",
-    "make-fail-pipe-tail3",
-    "ctest-fail-pipe-tail3",
-    "node-one-todo",
-    "node-all-skipped",
-    "node-file-without-tests",
-    "node-glob-matches-nothing",
-    "node-empty-project",
-    "node-name-pattern-matches-nothing",
-    "npm-test-nothing-matched",
-    "npm-test-name-zzz-pass",
-    "npm-test-name-zzz-fail",
-    "npm-test-if-present-no-script",
-    "vitest-all-skipped",
-    "vitest-passWithNoTests",
-    "vitest-t-zzz",
-    "jest-all-skipped",
-    "jest-t-zzz",
-    "mocha-no-test-files",
-    "mocha-grep-zzz",
-    "mocha-all-pending",
-    "node-fail-tail3",
-    "vitest-fail-tail3",
-    "jest-fail-tail3",
-    "pytest-all-skipped",
-    "unittest-all-skipped",
-    "unittest-discover-nothere",
-    "pytest-fail-pipe-tail1",
-    "pytest-fail-pipe-tail3",
-    "pytest-fail-pipe-grep",
-    "pytest-pass-pipe-grep",
-    "unittest-fail-pipe-tail1",
-    "unittest-fail-pipe-tail3",
-    "unittest-fail-pipe-grep",
-    "vitest-list",
-    "timeout1-node",
-    "timeout1-npm",
+    // The runner counts a killed test as one that failed, as above.
+    "ctest-test-killed",
+    "go-test-killed",
+    "jest-worker-killed",
+    "node-file-killed",
 ];
 
 #[test]
 fn every_captured_run_is_graded_as_it_ended() {
     let mut wrong = Vec::new();
     for r in captured() {
-        let known = NOT_YET.contains(&r.name.as_str());
+        let known = GRADED_WRONG.contains(&r.name.as_str());
         match graded(&r) == r.graded {
             true if known => wrong.push(format!("{} is right now: take it off the list", r.name)),
             false if !known => wrong.push(format!("{}: {}, not {}", r.name, graded(&r), r.graded)),
@@ -774,6 +729,297 @@ fn a_wrapped_run_is_graded_like_the_run_itself() {
         wrong.len(),
         wrong.join("\n")
     );
+}
+
+/// The words of a runner that tested nothing hold whatever ran it. `make test` over an empty suite
+/// ends with make's own status, 0 or 2, and was graded TRUE or FALSE by that alone.
+#[test]
+fn a_run_that_tested_nothing_is_left_open_behind_make_too() {
+    // Said in a sentence, where the others have a closing line for it.
+    const SENTENCES: [&str; 8] = [
+        "ctest-never-configured-empty-folder",
+        "dart-no-test-dir",
+        "flutter-no-test-files",
+        "mocha-no-test-files",
+        "npm-test-init-default-script",
+        "npm-test-no-test-script",
+        "unittest-discover-nothere",
+        "vitest-passWithNoTests",
+    ];
+    let make = ["make", "test"].map(String::from);
+    let mut seen = 0;
+    for r in captured() {
+        if r.seen.by == "empty" || SENTENCES.contains(&r.name.as_str()) {
+            assert_eq!(r.graded, "none", "{}", r.name);
+            let mut facts = r.facts.clone();
+            let mut code = 0;
+            if r.code != 0 {
+                code = 2;
+                facts.observe_line(&format!("make: *** [Makefile:2: test] Error {}", r.code));
+            }
+            assert_eq!(grade(&make, code, &facts), "none", "{}", r.name);
+            seen += 1;
+        }
+    }
+    assert!(seen >= 45, "only {seen} runs");
+    let of = |cmd: &str, out: &str| grade(&split_command(cmd).unwrap(), 0, &RunFacts::of(out));
+    for cmd in ["mvn test", "./mvnw test", "nice ./mvnw test"] {
+        let none = "Tests run: 0, Failures: 0, Errors: 0, Skipped: 0";
+        assert_eq!(of(cmd, none), "none", "{cmd}");
+    }
+    // A script not known here may be pinned to just that: without the data, both are skipped.
+    let skipped = "Ran 2 tests in 0.001s\n\nOK (skipped=2)";
+    assert_eq!(of("./without-data.sh", skipped), "pass");
+    assert_eq!(of("python -m unittest", skipped), "none");
+    assert_eq!(of("mocha --grep zzz", "0 passing (2ms)"), "none");
+    // Nor does one word of nothing outweigh a test that passed.
+    for passed in ["3 passing (4ms)", "ok 1 - adds"] {
+        let out = format!("Error: No test files found: \"lib\"\n{passed}");
+        assert_eq!(of("make test", &out), "pass", "{passed}");
+    }
+    // In a script it is known by the run in it.
+    let cd = ["bash", "-c", "cd sub && pytest -q"].map(String::from);
+    assert_eq!(grade(&cd, 0, &RunFacts::of("2 skipped in 0.01s")), "none");
+    let own = ["bash", "-c", "./with.sh && ./without.sh"].map(String::from);
+    assert_eq!(grade(&own, 0, &RunFacts::of(skipped)), "pass");
+    // `!` turns a failed run into what was asked for.
+    for script in ["! pytest -q", "cd sub && ! pytest -q"] {
+        let not = ["bash", "-c", script].map(String::from);
+        let failed = RunFacts::of("1 failed in 0.01s");
+        assert_eq!(grade(&not, 0, &failed), "pass", "{script}");
+    }
+    // npm says nothing at all where a script is not there, and is told not to mind.
+    let quiet = RunFacts::of("");
+    assert_eq!(of("npm test --silent", ""), "pass");
+    let run = split_command("npm test --if-present").unwrap();
+    assert_eq!(grade(&run, 0, &quiet), "none");
+    for (out, err) in [("built", ""), ("", "built")] {
+        let mut facts = RunFacts::of(out);
+        facts.merge(&RunFacts::of(err));
+        assert_eq!(grade(&run, 0, &facts), "pass", "{out}|{err}");
+    }
+}
+
+/// make names the target it left alone, and only one that is named for tests means that none ran.
+/// A make inside another speaks for one folder of many.
+#[test]
+fn make_says_which_target_it_left_alone() {
+    for (says, graded) in [
+        ("make: 'test' is up to date.", "none"),
+        ("make: `test' is up to date.", "none"), // version 3.81
+        ("make: Nothing to be done for 'check'.", "none"),
+        ("make: Nothing to be done for `check'.", "none"),
+        ("make: 'build' is up to date.", "pass"),
+        ("make: Nothing to be done for 'all'.", "pass"),
+        ("make[1]: Nothing to be done for 'test'.", "pass"),
+    ] {
+        let run = split_command("make all check test").unwrap();
+        assert_eq!(grade(&run, 0, &RunFacts::of(says)), graded, "{says}");
+    }
+}
+
+/// Flags that keep a runner from running a test, from each runner's own `--help` (Maven's from
+/// Surefire's page on skipping tests). Beside each, the same runner with nothing in its way.
+#[test]
+fn a_command_that_only_lists_or_builds_tests_is_left_open() {
+    let exits_well = |cmd: &str| grade(&split_command(cmd).unwrap(), 0, &RunFacts::of(""));
+    for (runs, only) in [
+        (
+            "go test ./... -args -n 4 -c",
+            ["go test -c ./...", "go test -n ./..."].as_slice(),
+        ),
+        (
+            "make -j 4 test",
+            &[
+                "make -n test",
+                "make --just-print test",
+                "make --recon test",
+                "make --dry-run test",
+                "make -q test",
+                "make --question test",
+                "make -t test",
+                "make --touch test",
+            ],
+        ),
+        (
+            "ctest -R sums",
+            &[
+                "ctest -N",
+                "ctest --show-only",
+                "ctest --show-only=json-v1",
+                "ctest --print-labels",
+            ],
+        ),
+        ("npx jest", &["npx jest --listTests", "jest --showConfig"]),
+        (
+            "npx vitest run",
+            &["npx vitest list", "vitest list", "pnpm exec vitest list"],
+        ),
+        (
+            "pytest --setup-show",
+            &[
+                "pytest --collectonly",
+                "pytest --co",
+                "pytest --setup-only",
+                "pytest --setup-plan",
+                "pytest --cache-show",
+            ],
+        ),
+        (
+            "mvn test -DskipTests=false",
+            &[
+                "mvn test -DskipTests",
+                "mvn test -DskipTests=true",
+                "./mvnw -Dmaven.test.skip=true test",
+            ],
+        ),
+        (
+            "gradle test -x lint",
+            &[
+                "gradle test -x test",
+                "./gradlew test -xtest",
+                "gradle test --exclude-task test",
+                "gradle test --exclude-task=test",
+            ],
+        ),
+        // A build that leaves the tests out is no test run, and says as much as any build.
+        ("gradle build -x test", &[]),
+        ("mvn package -DskipTests", &[]),
+    ] {
+        assert_eq!(exits_well(runs), "pass", "{runs}");
+        for cmd in only {
+            assert_eq!(exits_well(cmd), "none", "{cmd}");
+        }
+    }
+}
+
+/// 128 and a signal's number say that something ended the command, and nothing of the claim.
+/// `timeout` has a status of its own, 124, which any script may use for something else.
+#[test]
+fn a_command_stopped_from_outside_is_left_open() {
+    let ends = |cmd: &str, code| grade(&split_command(cmd).unwrap(), code, &RunFacts::of(""));
+    for code in [129, 130, 137, 143] {
+        for cmd in [
+            "npm test",
+            "make test",
+            "./scripts/e2e.sh",
+            "sh -c './a && ./b'",
+        ] {
+            assert_eq!(ends(cmd, code), "none", "{cmd} exited {code}");
+        }
+    }
+    for cmd in ["timeout 600 npm test", "timeout 9 make test", "npm test"] {
+        assert_eq!(ends(cmd, 124), "none", "{cmd}");
+    }
+    // Here the limit is part of what was claimed.
+    assert_eq!(ends("timeout 60 ./scripts/e2e.sh", 124), "fail");
+    // A crash is the program's own: 128 and SIGABRT, SIGSEGV.
+    for code in [134, 139] {
+        assert_eq!(ends("./scripts/e2e.sh", code), "fail", "{code}");
+    }
+    // make has one status for whatever ended a recipe, and says which it was.
+    let cmd = ["make", "test"].map(String::from);
+    for (how, graded) in [
+        ("Hangup", "none"),
+        ("Interrupt", "none"),
+        ("Killed", "none"),
+        ("Terminated", "none"),
+        ("Error 124", "none"),
+        ("Error 129", "none"),
+        ("Error 130", "none"),
+        ("Error 137", "none"),
+        ("Error 143", "none"),
+        ("Error 1", "fail"),
+        ("Error 134", "fail"),
+    ] {
+        for make in ["make", "make[1]"] {
+            let says = format!("{make}: *** [Makefile:2: test] {how}");
+            assert_eq!(grade(&cmd, 2, &RunFacts::of(&says)), graded, "{says}");
+        }
+    }
+    let other = RunFacts::of("make-docs: *** [Makefile:2: test] Killed");
+    assert_eq!(grade(&cmd, 2, &other), "fail");
+    // A test that failed before the end still did, and the log says so too.
+    let failed = "1 failed, 3 passed in 1.20s\nmake: *** [Makefile:2: test] Killed";
+    assert_eq!(grade(&cmd, 137, &RunFacts::of(failed)), "fail");
+    let seen = read("make test", failed);
+    assert_eq!((seen.outcome, seen.by), ("fail", "runner"));
+}
+
+/// A pinned claim is settled by its command and nothing else, so a check whose status says
+/// nothing of the tests in it would leave the claim open for good. It is refused while it can
+/// still be written another way.
+#[test]
+fn a_check_that_hides_how_its_test_run_ended_is_refused() {
+    let mut scripts = 0;
+    for r in captured() {
+        if !r.name.starts_with("script-") {
+            continue;
+        }
+        scripts += 1;
+        let refused = pin(&r.typed).err();
+        assert_eq!(
+            refused.is_some(),
+            r.graded == "none",
+            "{}: {refused:?}",
+            r.typed
+        );
+        if let Some(why) = refused {
+            assert!(why.contains("hides"), "{why}");
+        }
+    }
+    assert_eq!(scripts, 30);
+    for (check, last) in [
+        ("sh -c 'cargo test | tail -3'", Some("tail")),
+        (
+            "nice bash -lc 'cd sub && npm test 2>&1 | grep -E \"pass|fail\" | head'",
+            Some("head"),
+        ),
+        ("sh -c 'cargo test |& cat'", Some("cat")),
+        ("bash -o pipefail -c 'cargo test |& cat'", None),
+        ("sh -c 'cargo test | /usr/bin/tail -3'", Some("tail")),
+        ("bash --noprofile -c 'cargo test; ls'", Some("ls")), // no `-e`
+        ("sh -c 'pytest -q; git diff --quiet'", None),
+        ("sh -c 'pytest -q > f; grep --quiet FAILED f'", None),
+        ("sh -c 'make test; cd ..'", Some("cd")),
+        ("sh -c 'pytest -q & wait'", Some("wait")),
+        ("sh -c 'pytest -q & wait $!'", None),
+        ("sh -c 'pytest -q; git status'", Some("git")),
+        ("sh -c 'pytest -q; git diff --exit-code'", None),
+        ("sh -c 'go test ./... | awk \"{print}\"'", Some("awk")),
+        ("sh -c 'go test ./... | awk \"/FAIL/{exit 1}\"'", None),
+        ("sh -c 'pytest -q || exit 0'", Some("exit")),
+        // What the loop or the `if` around it makes of a run is not known here,
+        (
+            "sh -c 'for t in a b; do pytest $t; done | tail -1'",
+            Some("tail"),
+        ),
+        ("sh -c 'if pytest -q; then exit 1; fi'", None),
+        // `set -e` does not reach into a pipe, nor pipefail past a `;`,
+        ("bash -ec 'pytest -q | tail -1'", Some("tail")),
+        (
+            "bash -o pipefail -c 'pytest -q | tail -1; echo done'",
+            Some("echo"),
+        ),
+        (
+            "bash -euo pipefail -c 'pytest -q | tail -1; echo done'",
+            None,
+        ),
+        ("bash -c 'set -o errexit; pytest -q; echo done'", None),
+        // and either is lost behind `||`.
+        ("bash -euo pipefail -c 'pytest -q || true'", Some("true")),
+        // The last command is all that ran after `&&`, and what came before it was heard.
+        ("sh -c 'pytest -q | tail -1 && echo done'", Some("tail")),
+        ("sh -c 'cargo build && cargo test && echo done'", None),
+        // Nothing here is known to be a test run, so the script is its author's business.
+        ("sh -c './check | tail -1'", None),
+    ] {
+        match (pin(check), last) {
+            (Ok(_), None) => {}
+            (Err(why), Some(last)) => assert!(why.contains(&format!("`{last}`")), "{why}"),
+            (got, _) => panic!("{check}: {got:?}"),
+        }
+    }
 }
 
 /// A script that does more than run one command exits as its author arranged, so a runner named in
