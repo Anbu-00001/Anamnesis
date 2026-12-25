@@ -369,6 +369,9 @@ fn tool_predict(args: &Value, ledger: &Path, who: Option<&str>) -> ToolResult {
         .and_then(Value::as_str)
         .map(parse_date)
         .transpose()?;
+    if let Some(d) = resolve_by {
+        crate::evidence::check_deadline(d, now.date_naive()).map_err(|e| format!("`by` {e}"))?;
+    }
     let stake = args.get("stake").and_then(Value::as_f64).unwrap_or(1.0);
     if !(stake.is_finite() && stake >= 0.0) {
         return Err(format!("stake must be a finite number ≥ 0, got {stake}"));
@@ -442,12 +445,13 @@ fn tool_resolve(args: &Value, ledger: &Path) -> ToolResult {
     match kind {
         ClaimKind::Binary => {
             let happened = match args.get("outcome") {
-                Some(Value::Bool(b)) => *b,
-                Some(Value::String(s)) => {
-                    matches!(s.to_lowercase().as_str(), "yes" | "true" | "y" | "t" | "1")
-                }
-                _ => return Err("binary claim: pass `outcome` as yes/no (or true/false)".into()),
-            };
+                Some(Value::Bool(b)) => Some(*b),
+                Some(Value::String(word)) => Outcome::from_word(word).map(Outcome::happened),
+                _ => None,
+            }
+            .ok_or_else(|| {
+                format!("binary claim: pass `outcome` as yes or no (or true/false). [{cid}] is still open")
+            })?;
             // Grade the FIRST forecast (invariant #6). Until `update` was
             // exposed over MCP an agent could only ever have one, so this read the
             // right number by accident; with revision reachable it would have told

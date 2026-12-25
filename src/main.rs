@@ -851,17 +851,12 @@ fn cmd_import(
             },
             None => None,
         };
-        let outcome = match get(i_outcome).map(|o| o.to_lowercase()) {
-            None => None,
-            Some(o) => match o.as_str() {
-                "yes" | "true" | "1" | "y" => Some(Outcome::True),
-                "no" | "false" | "0" | "n" => Some(Outcome::False),
-                other => {
-                    skipped.push(format!("line {lineno}: unreadable outcome '{other}'"));
-                    continue;
-                }
-            },
-        };
+        let word = get(i_outcome);
+        let outcome = word.and_then(Outcome::from_word);
+        if let (Some(word), None) = (word, outcome) {
+            skipped.push(format!("line {lineno}: unreadable outcome '{word}'"));
+            continue;
+        }
         let resolved_at = get(i_resolved)
             .and_then(|d| parse_date(d).ok())
             .and_then(|d| d.and_hms_opt(12, 0, 0))
@@ -1004,21 +999,6 @@ fn prob_arg(s: &str) -> Result<f64, String> {
         return Err(format!("probability must be between 0 and 1, got {s}"));
     }
     Ok(p)
-}
-
-/// Words for a deadline that is already behind us. A claim logged with one is due the
-/// moment it is written, its answer often already known, and it is not a prediction.
-///
-/// `today` is the UTC date, and a person west of Greenwich can be a day behind it: at 8pm
-/// in California it is already tomorrow in UTC, and the local date they type, which the
-/// standing rule tells an agent to type, must not be refused. So one day of slack.
-fn check_deadline(by: NaiveDate, today: NaiveDate) -> Result<(), String> {
-    if by < today - chrono::Duration::days(1) {
-        return Err(format!(
-            "--by {by} is in the past: a claim must be logged before its answer can be known. Use today ({today}) or later; to record past forecasts, use `ana import`."
-        ));
-    }
-    Ok(())
 }
 
 fn check_prob(p: f64) -> Result<(), String> {
@@ -1186,7 +1166,9 @@ fn run(cli: Cli) -> Result<(), String> {
             let resolve_by = by.as_deref().map(parse_date).transpose()?;
             let now = Utc::now();
             if let Some(d) = resolve_by {
-                check_deadline(d, now.date_naive())?;
+                anamnesis::evidence::check_deadline(d, now.date_naive()).map_err(|e| {
+                    format!("--by {e}; to record past forecasts, use `ana import`.")
+                })?;
             }
             if let Some(p) = prob.filter(|p| *p == 0.0 || *p == 1.0) {
                 eprintln!(
@@ -1942,16 +1924,6 @@ fn truncate(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_deadline_is_refused_only_when_it_is_past_everywhere() {
-        let today = NaiveDate::from_ymd_opt(2026, 11, 8).unwrap();
-        assert!(check_deadline(today, today).is_ok());
-        // A local date west of UTC.
-        assert!(check_deadline(NaiveDate::from_ymd_opt(2026, 11, 7).unwrap(), today).is_ok());
-        let e = check_deadline(NaiveDate::from_ymd_opt(2026, 11, 6).unwrap(), today).unwrap_err();
-        assert!(e.contains("is in the past"), "{e}");
-    }
 
     #[test]
     fn probabilities_are_read_as_people_write_them() {

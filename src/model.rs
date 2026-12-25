@@ -57,11 +57,8 @@ impl<'de> Deserialize<'de> for Outcome {
                 }
             }
             fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Outcome, E> {
-                match v.trim().to_ascii_lowercase().as_str() {
-                    "true" | "yes" | "y" | "1" => Ok(Outcome::True),
-                    "false" | "no" | "n" | "0" => Ok(Outcome::False),
-                    _ => Err(E::custom(format!("an outcome of {v:?}: use true or false"))),
-                }
+                Outcome::from_word(v)
+                    .ok_or_else(|| E::custom(format!("an outcome of {v:?}: use true or false")))
             }
         }
         d.deserialize_any(Words)
@@ -69,6 +66,16 @@ impl<'de> Deserialize<'de> for Outcome {
 }
 
 impl Outcome {
+    /// The words for an outcome, the same in a ledger, an import and an MCP call. Any other word is
+    /// none: the server used to take `maybe` for a no, and a grade is for good.
+    pub fn from_word(word: &str) -> Option<Self> {
+        match word.trim().to_ascii_lowercase().as_str() {
+            "true" | "yes" | "y" | "t" | "1" => Some(Outcome::True),
+            "false" | "no" | "n" | "f" | "0" => Some(Outcome::False),
+            _ => None,
+        }
+    }
+
     pub fn happened(self) -> bool {
         matches!(self, Outcome::True)
     }

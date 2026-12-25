@@ -612,6 +612,64 @@ fn the_data_format_example_loads() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A row that cannot be read is left out and named by its line. An outcome in no word we know must
+/// not come in as an open claim, let alone as a no.
+#[test]
+fn an_import_takes_the_rows_it_can_read_and_names_the_rest() {
+    let dir = std::env::temp_dir().join(format!("ana_import_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (ledger, csv) = (dir.join("l.json"), dir.join("in.csv"));
+    let (ledger, csv) = (ledger.to_str().unwrap(), csv.to_str().unwrap());
+    std::fs::write(
+        csv,
+        "Statement,prob,created,outcome,tags\n\
+         \"rain, or snow\",0.7,2024-01-01,YES,weather\n\
+         sun,0.4,2024-01-02,no,\n\
+         \n\
+         still open,0.5,2024-01-03,,\n\
+         who knows,0.5,2024-01-04,maybe,\n\
+         too sure,1.7,2024-01-05,yes,\n\
+         no number,often,2024-01-06,yes,\n\
+         ,0.5,2024-01-07,yes,\n\
+         no such day,0.5,2024-02-30,yes,\n",
+    )
+    .unwrap();
+
+    let (o, e, ok) = ana(ledger, &["import", csv, "--dry-run"]);
+    assert!(ok && o.contains("would import 3"), "{o}{e}");
+    assert!(!std::path::Path::new(ledger).exists(), "a dry run wrote");
+
+    let (o, e, ok) = ana(ledger, &["import", csv]);
+    assert!(ok && o.contains("imported 3"), "{o}{e}");
+    for named in [
+        "line 6: unreadable outcome 'maybe'",
+        "line 7: prob 1.7",
+        "line 8: unreadable prob",
+        "line 9: empty statement",
+        "line 10: could not parse date",
+    ] {
+        assert!(o.contains(named), "{named} is missing:\n{o}");
+    }
+    let raw: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(ledger).unwrap()).unwrap();
+    let read: Vec<_> = raw["claims"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| (c["statement"].clone(), c["resolution"]["outcome"].clone()))
+        .collect();
+    assert_eq!(
+        read,
+        [
+            ("rain, or snow".into(), "true".into()),
+            ("sun".into(), "false".into()),
+            ("still open".into(), serde_json::Value::Null),
+        ]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Git on Windows can put a carriage return before every line end of a checkout. The test above did
 /// not find its example in such a file, and bash cannot run such a script. `.gitattributes` keeps
 /// git from it.

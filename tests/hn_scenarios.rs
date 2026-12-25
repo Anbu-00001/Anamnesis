@@ -833,7 +833,7 @@ fn mcp_tags_predictions_with_the_real_client() {
         &ledger,
         &[
             r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","clientInfo":{"name":"Cursor IDE"}}}"#,
-            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"predict","arguments":{"statement":"it will work","prob":0.7,"by":"2026-01-01"}}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"predict","arguments":{"statement":"it will work","prob":0.7,"by":"2099-01-01"}}}"#,
         ],
         &[],
     );
@@ -854,7 +854,7 @@ fn mcp_tags_predictions_with_the_real_client() {
     mcp(
         &l2,
         &[
-            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"predict","arguments":{"statement":"x","prob":0.5,"by":"2026-01-01"}}}"#,
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"predict","arguments":{"statement":"x","prob":0.5,"by":"2099-01-01"}}}"#,
         ],
         &[],
     );
@@ -871,7 +871,7 @@ fn mcp_tags_predictions_with_the_real_client() {
         &l3,
         &[
             r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","clientInfo":{"name":"Cursor"}}}"#,
-            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"predict","arguments":{"statement":"x","prob":0.5,"by":"2026-01-01"}}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"predict","arguments":{"statement":"x","prob":0.5,"by":"2099-01-01"}}}"#,
         ],
         &[("ANAMNESIS_WHO", "my-agent")],
     );
@@ -932,6 +932,113 @@ fn an_update_over_mcp_cannot_leave_a_ledger_nobody_can_read() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// `resolve` took every word that was not a yes for a no, and a grade is for good. An agent that
+/// passed "maybe", or "TRUE" with a space behind it, had its claim settled FALSE.
+#[test]
+fn mcp_takes_no_other_word_for_a_no() {
+    let dir = workdir("mcpwords");
+    let ledger = dir.join("l.json");
+    let predict = |statement: &str| {
+        let claim = serde_json::json!({"statement": statement, "prob": 0.7, "by": "2099-01-01"});
+        let (text, error) = mcp_call(&ledger, "predict", claim);
+        assert!(!error, "{text}");
+        text.split(['[', ']']).nth(1).unwrap().to_string()
+    };
+
+    let id = predict("it works");
+    for word in ["maybe", "", "nope", "passed", "null", "2", "yes and no"] {
+        let (text, error) = mcp_call(
+            &ledger,
+            "resolve",
+            serde_json::json!({"id": id, "outcome": word}),
+        );
+        assert!(
+            error && text.contains("yes or no") && text.contains("still open"),
+            "{word:?}: {text}"
+        );
+    }
+    for other in [
+        serde_json::json!(null),
+        serde_json::json!(0.7),
+        serde_json::json!(["yes"]),
+    ] {
+        let (text, error) = mcp_call(
+            &ledger,
+            "resolve",
+            serde_json::json!({"id": id, "outcome": other}),
+        );
+        assert!(error && text.contains("yes or no"), "{other}: {text}");
+    }
+    let (out, _, _) = run(&ledger, &["list", "--open", "--json"]);
+    assert!(out.contains(&id), "the claim must still be open: {out}");
+
+    let words = [
+        ("yes", "TRUE"),
+        ("TRUE ", "TRUE"),
+        ("y", "TRUE"),
+        (" T", "TRUE"),
+        ("1", "TRUE"),
+        ("no", "FALSE"),
+        ("False", "FALSE"),
+        ("N", "FALSE"),
+        ("f", "FALSE"),
+        ("0", "FALSE"),
+    ]
+    .map(|(word, grade)| (serde_json::json!(word), grade));
+    let answers = [
+        (serde_json::json!(true), "TRUE"),
+        (serde_json::json!(false), "FALSE"),
+    ];
+    for (outcome, grade) in words.into_iter().chain(answers) {
+        let id = predict("it works");
+        let (text, error) = mcp_call(
+            &ledger,
+            "resolve",
+            serde_json::json!({"id": id, "outcome": outcome}),
+        );
+        assert!(
+            !error && text.contains(&format!("resolved {grade}")),
+            "{outcome}: {text}"
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The command line refuses a deadline that is already past, since the answer may be known by
+/// then. The server wrote it down.
+#[test]
+fn mcp_refuses_a_date_in_the_past_as_the_command_line_does() {
+    let dir = workdir("mcppast");
+    let ledger = dir.join("l.json");
+    let today = chrono::Utc::now().date_naive();
+    for (argument, date) in [
+        ("by", "2025-01-01".to_string()),
+        ("resolve_by", "2025-01-01".to_string()),
+        ("by", (today - chrono::Duration::days(2)).to_string()),
+    ] {
+        let (text, error) = mcp_call(
+            &ledger,
+            "predict",
+            serde_json::json!({"statement": "s", "prob": 0.7, argument: date}),
+        );
+        assert!(
+            error && text.contains(&date) && text.contains("is in the past"),
+            "{text}"
+        );
+    }
+    assert!(!ledger.exists(), "nothing may be written");
+    // A day behind is a day that has not ended everywhere.
+    for date in [today - chrono::Duration::days(1), today] {
+        let (text, error) = mcp_call(
+            &ledger,
+            "predict",
+            serde_json::json!({"statement": "s", "prob": 0.7, "by": date}),
+        );
+        assert!(!error, "{text}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// `void` and `amend` exist over MCP too, or an agent that notices its own bad
 /// question has no way to annul it but to edit JSON behind the tool's back.
 #[test]
@@ -942,7 +1049,7 @@ fn mcp_mirrors_void_and_amend() {
     let replies = mcp(
         &ledger,
         &[
-            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"predict","arguments":{"statement":"teh thing works","prob":0.7,"by":"2026-01-01"}}}"#,
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"predict","arguments":{"statement":"teh thing works","prob":0.7,"by":"2099-01-01"}}}"#,
             r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
         ],
         &[],
@@ -2333,9 +2440,10 @@ fn predictions_logged_through_mcp_reach_the_standing_line() {
     let mut requests = vec![
         r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","clientInfo":{"name":"claude-code","version":"2.1.251"}}}"#.to_string(),
     ];
+    let today = chrono::Utc::now().date_naive();
     for i in 0..25 {
         requests.push(format!(
-            r#"{{"jsonrpc":"2.0","id":{},"method":"tools/call","params":{{"name":"predict","arguments":{{"statement":"mcp call {i}","prob":0.95,"by":"2024-02-01"}}}}}}"#,
+            r#"{{"jsonrpc":"2.0","id":{},"method":"tools/call","params":{{"name":"predict","arguments":{{"statement":"mcp call {i}","prob":0.95,"by":"{today}"}}}}}}"#,
             i + 2
         ));
     }
@@ -2418,11 +2526,11 @@ fn mcp_predict_accepts_resolve_by_and_says_so_when_there_is_no_date() {
         &[
             &call(
                 1,
-                r#"{"statement":"followed the instructions","prob":0.7,"resolve_by":"2027-03-01"}"#,
+                r#"{"statement":"followed the instructions","prob":0.7,"resolve_by":"2099-03-01"}"#,
             ),
             &call(
                 2,
-                r#"{"statement":"used the schema","prob":0.7,"by":"2027-03-02"}"#,
+                r#"{"statement":"used the schema","prob":0.7,"by":"2099-03-02"}"#,
             ),
             &call(3, r#"{"statement":"gave no date","prob":0.7}"#),
         ],
@@ -2433,10 +2541,10 @@ fn mcp_predict_accepts_resolve_by_and_says_so_when_there_is_no_date() {
     let by = |i: usize| raw["claims"][i]["resolve_by"].as_str().map(String::from);
     assert_eq!(
         by(0).as_deref(),
-        Some("2027-03-01"),
+        Some("2099-03-01"),
         "`resolve_by` was dropped"
     );
-    assert_eq!(by(1).as_deref(), Some("2027-03-02"));
+    assert_eq!(by(1).as_deref(), Some("2099-03-02"));
     assert_eq!(by(2), None);
     let said = |i: usize| {
         replies[i]["result"]["content"][0]["text"]

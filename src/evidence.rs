@@ -183,6 +183,22 @@ fn due_key(c: &Claim) -> NaiveDate {
     })
 }
 
+/// Refuse a deadline that is already behind us. A claim logged with one is due the moment it
+/// is written, its answer often already known, and it is not a prediction. Asked by the
+/// command line and by the MCP server, which used to take any date.
+///
+/// `today` is the UTC date, and a person west of Greenwich can be a day behind it: at 8pm
+/// in California it is already tomorrow in UTC, and the local date they type, which the
+/// standing rule tells an agent to type, must not be refused. So one day of slack.
+pub fn check_deadline(by: NaiveDate, today: NaiveDate) -> Result<(), String> {
+    if by < today - chrono::Duration::days(1) {
+        return Err(format!(
+            "{by} is in the past: a claim must be logged before its answer can be known. Use today ({today}) or later"
+        ));
+    }
+    Ok(())
+}
+
 /// An open claim whose due date has passed: its `--by`, or the horizon after it was
 /// logged. The same date the evidence test uses, so the hooks and the report count the
 /// same backlog. `Claim::is_due` reads `--by` alone, and the Stop hook used it: on a
@@ -677,6 +693,16 @@ mod tests {
         let ev = binary_evidence(&claims, NaiveDate::from_ymd_opt(2025, 6, 1).unwrap(), None);
         assert_eq!(ev.samples.len(), 2);
         assert!(ev.oldest_gap.is_none(), "not due yet, so not a gap yet");
+    }
+
+    #[test]
+    fn a_deadline_is_refused_only_when_it_is_past_everywhere() {
+        let today = NaiveDate::from_ymd_opt(2026, 11, 8).unwrap();
+        assert!(check_deadline(today, today).is_ok());
+        // A local date west of UTC.
+        assert!(check_deadline(NaiveDate::from_ymd_opt(2026, 11, 7).unwrap(), today).is_ok());
+        let e = check_deadline(NaiveDate::from_ymd_opt(2026, 11, 6).unwrap(), today).unwrap_err();
+        assert!(e.contains("is in the past"), "{e}");
     }
 
     #[test]
