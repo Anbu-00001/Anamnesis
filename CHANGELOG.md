@@ -120,6 +120,9 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   `120..180`. A range that begins below zero (`-5..5`), and `ana resolve <id> --value -3`, no
   longer need an `=`. The plugin's `/predict` passes on `--stake`, `--by` and `--check`, which it
   offered and then left out of its steps.
+- **The dry run of `plugin/install.sh` changed something.** It made `~/.claude/settings.json` where
+  there was none, and then said that nothing was changed. `--uninstall` made it too, and ended in an
+  error where no hooks were installed. Both now leave everything as it is.
 - **The report called a claim due today overdue, and never one that gave no date.** The Stop hook
   goes by the day after the due date, and gives a claim without `--by` the 1 to 7 days its kind
   allows. The report, its card and its JSON now count the same way.

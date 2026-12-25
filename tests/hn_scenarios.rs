@@ -1964,6 +1964,57 @@ fn the_test_count_check_shows_a_red_suite() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// The installer says what it would change and that it changed nothing, and by then it had made
+/// `~/.claude/settings.json`. And taking out hooks that were never there ended in an error of jq's.
+#[cfg(unix)]
+#[test]
+fn the_installer_changes_nothing_before_it_is_told_to() {
+    let installer = Path::new(env!("CARGO_MANIFEST_DIR")).join("plugin/install.sh");
+    let jq = Command::new("jq").arg("--version").output();
+    if !installer.exists() || jq.is_err() {
+        return; // the installer itself requires it
+    }
+    let dir = workdir("installer-dry");
+    for (home, settings) in [
+        ("new", None),
+        ("used", Some("{\"theme\": \"dark\"}\n")),
+        (
+            "hooks",
+            Some("{\"hooks\": {\"Stop\": [{\"hooks\": []}]}}\n"),
+        ),
+    ] {
+        let home = dir.join(home);
+        fs::create_dir_all(&home).unwrap();
+        let file = home.join(".claude/settings.json");
+        if let Some(text) = settings {
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(&file, text).unwrap();
+        }
+        for mode in ["--dry-run", "--uninstall"] {
+            let out = Command::new("bash")
+                .args([installer.to_str().unwrap(), mode])
+                .env("HOME", &home)
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success() && text.contains("Nothing was changed"),
+                "{mode} in {}:\n{text}{}",
+                home.display(),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            match settings {
+                None => assert_eq!(fs::read_dir(&home).unwrap().count(), 0, "{mode}"),
+                Some(text) => {
+                    assert_eq!(fs::read_to_string(&file).unwrap(), text, "{mode}");
+                    assert_eq!(fs::read_dir(file.parent().unwrap()).unwrap().count(), 1);
+                }
+            }
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// Upgrading the plugin over an older binary used to reinstall the older binary:
 /// the installer copied whatever `ana` came first on PATH. And even with the right
 /// engine vendored, the hook launcher also took the first `ana` on PATH, so a

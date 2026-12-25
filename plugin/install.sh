@@ -29,10 +29,14 @@ for arg in "$@"; do
 done
 
 command -v jq >/dev/null 2>&1 || { echo "jq is required (brew/apt install jq)" >&2; exit 1; }
-mkdir -p "$(dirname "$S")"
-[ -f "$S" ] || echo '{}' > "$S"
 
 HOOKDIR="$ANA_HOME/hooks"
+# How many of the hooks in the settings are ours. A file that is not there is not made for the
+# question: a dry run would have changed something.
+already=0
+if [ -f "$S" ]; then
+  already="$(jq --arg h "$HOOKDIR" '[.hooks // {} | to_entries[] | .value[] | select(tostring | contains($h))] | length' "$S")"
+fi
 
 hook_json() {
   jq -n --arg h "$HOOKDIR" '{
@@ -56,6 +60,10 @@ plugin_also_installed() {
 }
 
 if [ "$MODE" = "uninstall" ]; then
+  if [ "$already" -eq 0 ]; then
+    echo "There are no Anamnesis hooks in $S. Nothing was changed."
+    exit 0
+  fi
   tmp="$(mktemp)"
   jq --arg h "$HOOKDIR" '
     .hooks |= with_entries(
@@ -71,8 +79,6 @@ if [ "$MODE" = "uninstall" ]; then
   echo "  your ledger at ${ANAMNESIS_AGENT_DATA:-$ANA_HOME/agent.json} was NOT touched."
   exit 0
 fi
-
-already="$(jq --arg h "$HOOKDIR" '[.hooks // {} | to_entries[] | .value[] | select(tostring | contains($h))] | length' "$S")"
 
 echo "This will add the following to $S:"
 echo
@@ -127,6 +133,8 @@ cp "$HERE/hooks/"*.sh "$ANA_HOME/hooks/"
 chmod +x "$ANA_HOME/hooks/"*.sh
 
 # 3) merge into user settings (idempotent, validated before it replaces anything).
+mkdir -p "$(dirname "$S")"
+[ -f "$S" ] || echo '{}' > "$S"
 [ -f "$S.bak.anamnesis" ] || cp "$S" "$S.bak.anamnesis"
 tmp="$(mktemp)"
 jq --arg h "$HOOKDIR" '
