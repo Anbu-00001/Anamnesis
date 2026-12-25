@@ -1035,16 +1035,20 @@ pub(crate) fn runs_here(cmd: &str, cwd: &Path) -> bool {
     })
 }
 
-/// The words of a test run that may say where its tests are. After a long flag comes that flag's
-/// value, such as the file for a report, unless the flag is one that chooses the project.
+/// The words of a test run that may say where its tests are: all but the value of a switch that says
+/// where to write. After most switches comes no value at all, and the rest can choose the project.
 fn places<'a>(run: &'a [&'a str]) -> impl Iterator<Item = &'a str> {
-    const CHOOSES: [&str; 6] = [
-        "--manifest-path",
-        "--prefix",
-        "--project-dir",
-        "--root",
-        "--rootDir",
-        "--dir",
+    // From the help of pytest, cargo, jest, vitest and go.
+    const WRITES: [&str; 9] = [
+        "--junitxml",
+        "--junit-xml",
+        "--log-file",
+        "--basetemp",
+        "--target-dir",
+        "--outputFile",
+        "--coverageDirectory",
+        "--coverage.reportsDirectory",
+        "-coverprofile",
     ];
     let mut before = "";
     run.iter().skip(1).filter_map(move |w| {
@@ -1053,14 +1057,13 @@ fn places<'a>(run: &'a [&'a str]) -> impl Iterator<Item = &'a str> {
             _ => (before, *w),
         };
         before = w;
-        let its_own = flag.starts_with('-') && flag.len() > 2 && !CHOOSES.contains(&flag);
         // `../other/...` is go's for all below it, and `test_a.py::test_x` pytest's for one test.
         let value = value.split("::").next()?;
         let end = value
             .split('/')
             .take_while(|c| !c.contains('*') && *c != "...");
         let length = end.map(|c| c.len() + 1).sum::<usize>().saturating_sub(1);
-        (!its_own).then_some(&value[..length])
+        (!WRITES.contains(&flag)).then_some(&value[..length])
     })
 }
 

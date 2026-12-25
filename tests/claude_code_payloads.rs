@@ -625,8 +625,19 @@ fn a_run_of_another_projects_tests_settles_no_claim_here() {
         ("cd nowhere && cargo test", true),
         ("cargo test --manifest-path sub/Cargo.toml", true),
         ("pytest -q sub/test_a.py::test_x", true),
-        ("pytest --junitxml ../loose/report.xml", true), // where to write, not what to test
-        ("pytest --junitxml=../loose/report.xml", true),
+        // Where to write, not what to test.
+        ("pytest --junitxml ../loose/report.xml", true),
+        ("pytest --junit-xml=../loose/report.xml", true),
+        ("pytest --log-file ../loose/report.xml", true),
+        ("pytest --basetemp=../loose/deep", true),
+        ("cargo test --target-dir ../loose/deep", true),
+        ("npx jest --outputFile=../loose/report.xml", true),
+        ("npx jest --coverageDirectory ../loose/deep", true),
+        (
+            "npx vitest run --coverage.reportsDirectory=../loose/deep",
+            true,
+        ),
+        ("go test -coverprofile=../loose/report.xml ./...", true),
         ("npx jest /api/", true), // no such folder: a pattern
         ("cd ../other && cargo test", false),
         ("cd .. && cargo test", false),
@@ -650,6 +661,13 @@ fn a_run_of_another_projects_tests_settles_no_claim_here() {
         ("npx jest ../other/*.js", false),
         ("pytest -q ../other/test_a.py::test_x", false),
         ("pytest ../loose/test_a.py", false),
+        // Behind a switch that takes no value, or has it already.
+        ("pytest --disable-warnings ../other/test_a.py", false),
+        ("pytest --tb=short ../other/test_a.py", false),
+        ("go test -count=1 ../other/...", false),
+        ("npx jest --ci ../other/test_a.py", false),
+        ("npx jest --config ../loose/deep", false),
+        ("cargo test --config=../loose/report.xml", false),
     ] {
         assert_eq!(settled("project", cmd), here, "{cmd}");
     }
