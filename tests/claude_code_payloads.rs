@@ -284,7 +284,7 @@ fn launched(
     run.arg(plugin.join(script))
         .current_dir(cwd)
         .env_remove("CLAUDE_PROJECT_DIR")
-        .env("HOME", home)
+        .env_remove("HOME")
         .env("PATH", format!("{path}:/usr/bin:/bin"))
         .env("ANAMNESIS_AGENT_DATA", &s.ledger)
         .env("ANAMNESIS_PIN_NUDGE", "1")
@@ -293,6 +293,9 @@ fn launched(
         .stderr(Stdio::piped());
     if let Some(dir) = project {
         run.env("CLAUDE_PROJECT_DIR", dir);
+    }
+    if home != Path::new("") {
+        run.env("HOME", home);
     }
     let mut child = run.spawn().expect("spawn launcher");
     let ask = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","clientInfo":{"name":"t","version":"1"},"capabilities":{}},"session_id":"s","cwd":"/w"}"#;
@@ -341,6 +344,7 @@ fn an_engine_that_lies_in_the_project_is_never_started() {
     symlink(ANA, at("bare/.cargo/bin/ana")).unwrap();
     symlink(ANA, at("tools/bin/ana")).unwrap();
     symlink(at("work"), at("alias")).unwrap();
+    symlink(at("work/.venv/bin"), at("link")).unwrap();
     let version = env!("CARGO_PKG_VERSION");
     let (work, loose) = (at("work"), at("loose"));
     let venv = |p: &Path| p.join(".venv/bin").display().to_string();
@@ -350,7 +354,9 @@ fn an_engine_that_lies_in_the_project_is_never_started() {
             (work.join("src"), None, venv(&work)), // the repository is above
             (work.clone(), None, ".venv/bin".to_string()),
             (work.clone(), None, venv(&at("alias"))), // the same folder by another name
-            (loose.clone(), None, venv(&loose)),      // no repository
+            (work.clone(), None, at("link").display().to_string()),
+            (work.join("src"), None, "../.venv/bin".to_string()),
+            (loose.clone(), None, venv(&loose)), // no repository
             (s.dir.clone(), Some(loose.as_path()), venv(&loose)),
             (s.dir.clone(), Some(work.join("src").as_path()), venv(&work)),
         ] {
@@ -378,10 +384,17 @@ fn an_engine_that_lies_in_the_project_is_never_started() {
             (".", None, "bare", "bare/.cargo/bin"),
             ("tools/notes", None, "nobody", "tools/bin"),
             ("nobody", Some(windows), "nobody", "tools/bin"),
+            // Everything lies in `/`, so that is no project, also where there is no home folder.
+            ("/", None, "gone", "tools/bin"),
         ] {
             let bin = at(bin).display().to_string();
             let (out, err) = launched(&s, script, &at(cwd), project, &at(home), &bin);
             assert!(out.contains(version), "{script} in {cwd:?}: {out}{err}");
+        }
+        // A path that leads out of the project again, and a machine that names no home folder.
+        for home in [at("nobody"), "".into()] {
+            let (out, err) = launched(&s, script, &work, None, &home, "../tools/bin");
+            assert!(out.contains(version), "{script}, home {home:?}: {out}{err}");
         }
     }
     let _ = fs::remove_dir_all(&s.dir);
@@ -397,18 +410,25 @@ fn the_newest_engine_on_path_is_started_wherever_it_stands() {
     let s = setup("newest");
     let at = |p: &str| s.dir.join(p);
     let asked = at("asked");
-    for (dir, says) in [("old", "ana 0.3.0"), ("mute", "")] {
+    let program = |dir: &str, text: String| {
         fs::create_dir_all(at(dir)).unwrap();
-        // It would swallow the rest of the list, if that were what it could read.
-        let text = format!(
-            "#!/bin/sh\ncat > /dev/null\necho {dir} >> '{}'\necho '{says}'\n",
-            asked.display()
-        );
-        fs::write(at(dir).join("ana"), text).unwrap();
+        fs::write(at(dir).join("ana"), format!("#!/bin/sh\n{text}\n")).unwrap();
         let may_run = fs::Permissions::from_mode(0o755);
         fs::set_permissions(at(dir).join("ana"), may_run).unwrap();
+    };
+    let note = |what: &str| format!("echo {what} >> '{}'", asked.display());
+    for (dir, says) in [
+        ("old", "ana 0.3.0"),
+        ("mute", ""),
+        ("other", "usage: ana file"),
+    ] {
+        // It would swallow the rest of the list, if that were what it could read.
+        let text = format!("cat > /dev/null\n{}\necho '{says}'", note(dir));
+        program(dir, text);
     }
-    fs::create_dir_all(at("new")).unwrap();
+    for dir in ["new", "home", "nobody"] {
+        fs::create_dir_all(at(dir)).unwrap();
+    }
     symlink(ANA, at("new/ana")).unwrap();
     let path = |dirs: &[&str]| {
         let dirs: Vec<String> = dirs.iter().map(|d| at(d).display().to_string()).collect();
@@ -421,6 +441,7 @@ fn the_newest_engine_on_path_is_started_wherever_it_stands() {
             &["old", "new"],
             &["mute", "new"],
             &["old", "mute", "old", "old", "new", "mute"],
+            &["other", "new"],
         ] {
             let _ = fs::remove_file(&asked);
             let home = at("home");
@@ -434,12 +455,40 @@ fn the_newest_engine_on_path_is_started_wherever_it_stands() {
             }
         }
         // A program that has no version is no engine, also where there is no other.
-        let _ = fs::remove_file(&asked);
-        let (home, only) = (at("nobody"), path(&["mute"]));
-        let (out, err) = launched(&s, script, &s.dir, None, &home, &only);
-        let said = format!("{out}{err}");
-        assert!(said.contains("engine was found"), "{script}: {said}");
-        assert_eq!(fs::read_to_string(&asked).unwrap(), "mute\n", "{script}");
+        for only in ["mute", "other"] {
+            let _ = fs::remove_file(&asked);
+            let (home, dirs) = (at("nobody"), path(&[only]));
+            let _ = fs::remove_dir_all(home.join(".anamnesis")); // it says so once a day
+            let (out, err) = launched(&s, script, &s.dir, None, &home, &dirs);
+            let said = format!("{out}{err}");
+            assert!(said.contains("engine was found"), "{script}: {said}");
+            let asked = fs::read_to_string(&asked).unwrap();
+            assert_eq!(asked, format!("{only}\n"), "{script}");
+        }
+    }
+    // One that never ends is given up, for this comes before every tool call, and is not left
+    // running. The bash of macOS, 3.2, cannot say which process it was. One that has answered and
+    // is not done yet is left to end by itself.
+    let _ = fs::remove_file(&asked);
+    program("stuck", format!("{}\nexec sleep 30", note("$$")));
+    program(
+        "slow",
+        format!("echo ana 0.3.0\nsleep 0.3\n{}", note("done")),
+    );
+    let started = std::time::Instant::now();
+    let dirs = path(&["slow", "stuck", "new"]);
+    let (out, err) = launched(&s, "mcp-server.sh", &s.dir, None, &at("home"), &dirs);
+    assert!(out.contains(version), "{out}{err}");
+    assert!(started.elapsed().as_secs() < 15, "it waited");
+    let noted = fs::read_to_string(&asked).unwrap();
+    assert!(noted.contains("done"), "{noted}");
+    if cfg!(target_os = "linux") {
+        let pid = noted.lines().find(|l| *l != "done").unwrap();
+        let state = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+        assert!(
+            state.is_empty() || state.contains(") Z "),
+            "still there: {state}"
+        );
     }
     let _ = fs::remove_dir_all(&s.dir);
 }
@@ -452,7 +501,7 @@ fn both_launchers_look_for_the_engine_in_the_same_way() {
             .join("plugin")
             .join(script);
         let text = fs::read_to_string(path).unwrap().replace("\r\n", "\n");
-        let from = text.find("version_of() {").unwrap();
+        let from = text.find("newer() {").unwrap();
         let to = text.find("if [ ! -x \"${ANA:-}\" ]").unwrap();
         text[from..to].to_string()
     };

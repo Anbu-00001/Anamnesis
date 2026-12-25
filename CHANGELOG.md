@@ -103,7 +103,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   if it claimed a higher version. The launchers now leave an engine inside the project alone.
 - **An old engine that came first on `PATH` could still hide a newer one.** The launchers looked at
   that one and the one in `~/.anamnesis/bin`. They now look through all of `PATH`, past any other
-  program called `ana`.
+  program called `ana`, and give up one that has not answered in two seconds. Without a `HOME`
+  they failed at every call; now they do without the installed engine.
 - Test runs by `node --import tsx --test`, or with any other switch before `--test`, left no line
   in the outcome log, and the reminder to pin a run did not see them. Neither did mocha's. The
   log's `repo` was empty after `cd ..`, and named the wrong one after `cd ~/other` and `cd $DIR`. The

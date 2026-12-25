@@ -14,7 +14,6 @@ set -uo pipefail
 # Newest, not first-on-PATH: an older `ana` earlier on PATH used to shadow the
 # vendored engine, so the agent's tools ran it — without `update`, in wording the
 # release had removed. Kept in step with hooks/_run.sh, which resolves the same way.
-version_of() { "$1" --version 2>/dev/null </dev/null | awk 'NR==1{print $2}'; }
 newer() {   # is dotted version $1 strictly newer than $2?
   awk -v a="$1" -v b="$2" 'BEGIN {
     n = split(a, x, "."); m = split(b, y, "."); k = (n > m) ? n : m
@@ -28,12 +27,12 @@ newer() {   # is dotted version $1 strictly newer than $2?
 # An `ana` that lies in the project may have come with it, in `.venv/bin` or `node_modules/.bin`,
 # and this script runs at the opening of a session without being asked. That one is not started,
 # not even for its version. A session in the home folder has the user's own programs inside it.
-under() {   # is folder $2 the folder $1, or somewhere inside it?
+under() {   # is folder $2 the folder $1, or somewhere inside it, wherever links and `..` lead?
   local at="$2"
-  case "$at" in /*) ;; *) at="$PWD/$at" ;; esac
-  while [ -n "$at" ]; do
+  # Everything lies in `/`, so that is nobody's project.
+  while [ -d "$at" ] && ! [ "$at/.." -ef "$at" ]; do
     [ "$at" -ef "$1" ] && return 0
-    at="${at%/*}"
+    at="$at/.."
   done
   return 1
 }
@@ -41,8 +40,8 @@ in_project() {   # does the program $1 lie in the project: the session's folder,
   local dir root
   for dir in "$PWD" "${CLAUDE_PROJECT_DIR:-}"; do
     root="$dir"
-    while [ -n "$root" ] && [ ! -e "$root/.git" ]; do
-      case "$root" in */*) root="${root%/*}" ;; *) root="" ;; esac
+    while [ -d "$root" ] && [ ! -e "$root/.git" ] && ! [ "$root/.." -ef "$root" ]; do
+      root="$root/.."
     done
     for root in "$dir" "$root"; do
       ! under "$root" "$HOME" && under "$root" "${1%/*}" && return 0
@@ -53,11 +52,14 @@ in_project() {   # does the program $1 lie in the project: the session's folder,
 ANA=""
 best=""
 aside=""
+HOME="${HOME:-}"
 consider() {   # take the program $1, if it is an engine and newer than the one taken so far
-  local v
+  local v=""
   [ -x "$1" ] || return 0
-  v="$(version_of "$1")"
-  [ -n "$v" ] || return 0
+  # Another program called `ana` might never end. bash 3.2 cannot say which process that was.
+  read -r -t 2 _ v _ < <(exec "$1" --version 2>/dev/null </dev/null)
+  [ $? -le 128 ] || kill "${!:-}" 2>/dev/null
+  case "$v" in [0-9]*) ;; *) return 0 ;; esac
   if [ -z "$ANA" ] || newer "$v" "$best"; then
     ANA="$1"
     best="$v"
