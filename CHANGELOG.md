@@ -14,7 +14,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   (now `v: 3`) also carry `seen`, which is `pass`, `fail` or `unknown` by the line the runner
   prints when it is done, and `seen_by`, what that rests on. It is read the same way for a bare
   run, a piped one and one through `ana run`, and it never settles a claim. The formats are
-  checked against 227 captured runs of cargo, pytest, unittest, node, npm, vitest, jest, mocha,
+  checked against 263 captured runs of cargo, pytest, unittest, node, npm, vitest, jest, mocha,
   go, make, ctest, dart, flutter and gradle (`src/seen.rs`, `tests/runner_output.rs`).
   Against 120 recorded runs set aside for the check, none of its 88 answers was wrong. The rest
   it calls `unknown`, and in piped bare runs those are mostly failures looked at in detail, so a
@@ -25,6 +25,22 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   counted as a bare run, and `RUSTFLAGS="-D warnings" cargo test` as none. The hooks now fill in
   the variables a command sets itself, and read past the switches in `bash -o pipefail -c "..."`.
   The reminder to pin a run sees the same runs, so it can now stop a bare `$C`.
+- **A failing `npm test` was left open while a passing one was graded TRUE.** The grader knew a
+  failure only by words such as `1 failed`, and node's own test runner, dart's, and any script a
+  project calls its test have others, so a claim on such a run could be right and never wrong.
+  The grader now holds the line a runner ends with, as `src/seen.rs` reads it, against the exit
+  status, and `ana run <id> -- npm test` goes by the status of the script that npm ran unless
+  npm itself says `npm error`. The hook asks every runner for a visible pass, as it did for cargo
+  alone: behind `pytest > log`, or where a script has only words of its own, it now leaves the
+  claim open whichever way the run went. `ana run <id> -- yarn test` and `pnpm test` do the same,
+  because their own error messages are not known here. bun and Maven are read by their documented
+  totals; a passing Maven run no longer counts as showing failures because of its `Failures: 0`.
+- **A failing test that could not find a file was left open.** `No such file or directory` was
+  taken for a run that never started, even under `1 failed in 0.04s`. The closing line now comes
+  first, and those words decide only where no test is counted as failed, as when a test file does
+  not load. Those runs stay open.
+- **A program that could not be started was graded FALSE.** Exit 126 and 127, from a shell, `env`,
+  `nice` or npm, now leave the claim open, unless a test had failed before that.
 - The two reports read that outcome. `crossover_report.py` and `audit_report.py` take a run's
   end from `graded`, else from `seen`, and leave out an `ana run` of something that is no known
   test runner, since run bare it leaves no line. The first opens with how many runs the log can

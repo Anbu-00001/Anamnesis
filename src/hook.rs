@@ -19,6 +19,7 @@ use serde_json::{json, Value};
 
 use crate::model::{Claim, Ledger, Outcome, Resolution, ResolvedBy};
 use crate::report::{ReportData, Verdict};
+use crate::seen::{self, Reader};
 use crate::store;
 use crate::untrusted;
 
@@ -453,7 +454,10 @@ pub(crate) fn sanitize(s: &str) -> String {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Runner {
     Cargo,
-    /// Everything else we recognise: pytest, go, npm and friends, flutter, gradle, maven.
+    /// `npm test` runs whatever the project calls its test and returns that status. npm says
+    /// nothing of its own then: its `npm error` lines are for what npm could not do.
+    Npm,
+    /// Everything else we recognise: pytest, go, yarn and friends, flutter, gradle, maven.
     Other,
 }
 
@@ -466,11 +470,23 @@ impl Runner {
     fn failure_codes(self) -> &'static [i64] {
         match self {
             Runner::Cargo => &[101],
-            Runner::Other => &[1],
+            Runner::Npm | Runner::Other => &[1],
         }
     }
 
-    /// Whether the evidence shows the suite failing, not merely the runner stopping.
+    /// Whether the run shows the suite failing, not merely the runner stopping.
+    ///
+    /// The line a runner ends with settles it where it counts a failed test: `# fail 1` from
+    /// node, `1 failed, 3 passed in 0.12s` from pytest. The status is then the runner's to
+    /// choose (mocha exits with the number of failures, ctest with 8), and words like `No such
+    /// file or directory` are the failed test's own. A runner that ended badly without counting
+    /// one may have met broken code or a missing dependency, and those words tell them apart.
+    fn failed(self, code: i64, f: &RunFacts) -> bool {
+        f.closing.ended().broke && !f.env_error
+            || self.failure_codes().contains(&code) && self.confirms_failure(f)
+    }
+
+    /// Whether the output shows a failure in words that no closing line has.
     ///
     /// Cargo exits 101 for a failing test, but also for a manifest it cannot find, an
     /// unknown subcommand and most other errors, and a live session once graded a run
@@ -481,7 +497,7 @@ impl Runner {
     fn confirms_failure(self, f: &RunFacts) -> bool {
         match self {
             Runner::Cargo => f.cargo_failed || f.compile_error,
-            Runner::Other => f.fail_marker && !f.env_error,
+            Runner::Npm | Runner::Other => f.fail_marker && !f.env_error,
         }
     }
 
@@ -491,7 +507,7 @@ impl Runner {
     fn confirms_pass(self, f: &RunFacts) -> bool {
         match self {
             Runner::Cargo => f.cargo_passed > 0,
-            Runner::Other => true,
+            Runner::Npm | Runner::Other => f.saw_pass || f.closing.ended().passed,
         }
     }
 }
@@ -518,6 +534,10 @@ pub struct RunFacts {
     /// Any runner's words for a test that passed: `3 passed`, go's `ok  pkg`, unittest's
     /// `Ran 3 tests` followed by `OK`.
     pub saw_pass: bool,
+    /// npm's own words for something it could not do, such as a missing `test` script.
+    pub npm_error: bool,
+    /// The lines the runner ended with, read as the outcome log reads them.
+    pub(crate) closing: Reader,
 }
 
 /// Phrases that say no test ran at all.
@@ -556,6 +576,15 @@ impl RunFacts {
 
     /// Fold one line of output in.
     pub fn observe_line(&mut self, line: &str) {
+        // Colour codes sit inside the very words read here, and a progress bar writes one
+        // line over another, with only a carriage return between them.
+        for part in line.split('\r') {
+            self.observe(&seen::plain(part));
+        }
+    }
+
+    fn observe(&mut self, line: &str) {
+        self.closing.line(line);
         let l = line.trim();
         if l.is_empty() {
             return;
@@ -580,12 +609,20 @@ impl RunFacts {
             || l.starts_with("FAIL\t")
             || l.starts_with("FAIL ")
             || l.starts_with("FAILED ")
-            || ["failed", "failing", "failures"]
-                .iter()
-                .any(|w| counts_before(&lower, w).any(|n| n > 0))
+            // Maven's `Tests run: 5, Failures: 0` has its numbers behind the words.
+            || !l.contains("Tests run: ")
+                && ["failed", "failing", "failures"]
+                    .iter()
+                    .any(|w| counts_before(&lower, w).any(|n| n > 0))
+            || l.contains(" <<< FAILURE!")
+            || l.contains(" <<< ERROR!")
+            // `go test -json`, and the last line of dart's `-r json`.
+            || l.starts_with('{') && l.contains(r#""Action":"fail""#)
+            || l.starts_with(r#"{"success":false,"type":"done""#)
         {
             self.fail_marker = true;
         }
+        self.npm_error |= l.starts_with("npm error ") || l.starts_with("npm ERR! ");
         if ENV_ERRORS.iter().any(|e| lower.contains(e)) {
             self.env_error = true;
         }
@@ -610,6 +647,8 @@ impl RunFacts {
         self.env_error |= other.env_error;
         self.no_tests |= other.no_tests;
         self.saw_pass |= other.saw_pass;
+        self.npm_error |= other.npm_error;
+        self.closing.merge(&other.closing);
     }
 }
 
@@ -761,10 +800,11 @@ pub(crate) fn runner_of(t: &[&str]) -> Option<Runner> {
                 _ => None,
             }
         }
-        ["npm" | "pnpm" | "yarn" | "bun", "test" | "t" | "tst", ..]
-        | ["npm" | "pnpm" | "yarn" | "bun", "run" | "run-script", "test", ..] => {
-            Some(Runner::Other)
+        ["npm", "test" | "t" | "tst", ..] | ["npm", "run" | "run-script", "test", ..] => {
+            Some(Runner::Npm)
         }
+        ["pnpm" | "yarn" | "bun", "test" | "t" | "tst", ..]
+        | ["pnpm" | "yarn" | "bun", "run" | "run-script", "test", ..] => Some(Runner::Other),
         ["pytest" | "py.test" | "jest" | "vitest", ..]
         | ["python" | "python3", "-m", "pytest", ..]
         | ["npx" | "pnpx" | "bunx", "jest" | "vitest" | "pytest", ..]
@@ -838,20 +878,40 @@ pub enum RunJudgement {
     NotGraded(&'static str),
 }
 
-/// Judge a finished run of `runner` from its exit `code` and what its output showed.
-fn judge(runner: Runner, code: i64, facts: &RunFacts) -> RunJudgement {
+/// What holds for every command, test runner or not, before its exit status is looked at.
+fn judge_any(code: i64, facts: &RunFacts) -> Option<RunJudgement> {
+    let ended = facts.closing.ended();
+    if code != 0 && ended.failed {
+        return Some(RunJudgement::Failed);
+    }
+    // A shell's word for a program that is not there, or that it may not run, and what `env`,
+    // `nice`, `timeout` and npm pass on. The shell calls it `not found`, or `inaccessible or not
+    // found`, or nothing that can be read.
+    if matches!(code, 126 | 127) {
+        return Some(RunJudgement::NotGraded(
+            "a program in it could not be started",
+        ));
+    }
     // `go test ./...` in a module without tests prints `[no test files]` and exits 0; that
     // passed nothing. Mixed output (`ok` for one package) still passes.
-    if facts.no_tests && !facts.saw_pass && !facts.fail_marker && !facts.cargo_failed {
-        return RunJudgement::NotGraded("the runner says no test ran");
+    if facts.no_tests && !(facts.saw_pass || facts.fail_marker || facts.cargo_failed || ended.broke)
+    {
+        return Some(RunJudgement::NotGraded("the runner says no test ran"));
     }
-    if code == 0 {
+    None
+}
+
+/// Judge a finished run of `runner` from its exit `code` and what its output showed.
+fn judge(runner: Runner, code: i64, facts: &RunFacts) -> RunJudgement {
+    if let Some(answer) = judge_any(code, facts) {
+        answer
+    } else if code == 0 {
         if runner.confirms_pass(facts) {
             RunJudgement::Passed
         } else {
             RunJudgement::NotGraded("no test was seen to pass")
         }
-    } else if runner.failure_codes().contains(&code) && runner.confirms_failure(facts) {
+    } else if runner.failed(code, facts) {
         RunJudgement::Failed
     } else {
         RunJudgement::NotGraded(
@@ -866,6 +926,8 @@ fn judge(runner: Runner, code: i64, facts: &RunFacts) -> RunJudgement {
 /// no shell to swallow the status and the shape checks a hook needs do not apply. The
 /// runner knowledge does. A command that is not a test runner, `make ci` or a script, is
 /// simply judged by its own exit status, since pinning it was the claim-maker's choice.
+/// So is `npm test`, which runs a script of the project's: read as a runner whose words had
+/// to show a failure, it was graded TRUE when it passed and not at all when it failed.
 ///
 /// What it will not do is grade a run that never ran a test, whatever the command: one
 /// that only lists or builds them (`--collect-only`, `--no-run`), one whose runner says
@@ -878,15 +940,25 @@ pub fn judge_run(argv: &[String], code: i64, facts: &RunFacts) -> RunJudgement {
         return RunJudgement::NotGraded("that command lists or builds tests without running them");
     }
     match runner_of(&toks) {
-        Some(runner) => judge(runner, code, facts),
-        None if facts.no_tests && !facts.saw_pass && !facts.fail_marker => {
-            RunJudgement::NotGraded("the runner says no test ran")
+        Some(Runner::Cargo) => return judge(Runner::Cargo, code, facts),
+        // A runner that ended well needs no words for it. yarn and pnpm run a script as npm does,
+        // but what they print when they cannot is not known here, so a pass has to show as well.
+        Some(Runner::Other)
+            if code != 0 || matches!(toks[..], ["pnpm" | "yarn", ..] | ["bun", "run", ..]) =>
+        {
+            return judge(Runner::Other, code, facts)
         }
-        None if code != 0 && facts.env_error && !facts.fail_marker => {
-            RunJudgement::NotGraded("the command never started")
-        }
-        None if code == 0 => RunJudgement::Passed,
-        None => RunJudgement::Failed,
+        Some(Runner::Npm) if facts.npm_error => return judge(Runner::Npm, code, facts),
+        _ => {}
+    }
+    if let Some(answer) = judge_any(code, facts) {
+        answer
+    } else if code == 0 {
+        RunJudgement::Passed
+    } else if facts.env_error && (!facts.fail_marker || facts.closing.ended().broke) {
+        RunJudgement::NotGraded("the command never started")
+    } else {
+        RunJudgement::Failed
     }
 }
 
@@ -1662,6 +1734,18 @@ mod tests {
     }
 
     #[test]
+    fn a_pass_has_to_be_seen_whatever_the_runner_and_however_it_draws_its_lines() {
+        let other = Runner::Other;
+        let f = RunFacts::of;
+        assert!(!other.confirms_pass(&f("")));
+        assert!(other.confirms_pass(&f("=== 4 passed in 0.1s ===")));
+        // A progress line is written over the one before, with no line end between them.
+        assert!(other.confirms_pass(&f(
+            "00:01 +0: loading a_test.dart\r00:03 +12: All tests passed!"
+        )));
+    }
+
+    #[test]
     fn a_pinned_command_is_judged_by_its_own_status_and_the_runners_rules() {
         use RunJudgement::*;
         let argv = |s: &str| crate::check::split_command(s).unwrap();
@@ -1697,6 +1781,22 @@ mod tests {
             127,
             "sh: ./scripts/missing.sh: No such file or directory"
         )));
+        // The shell could not start the program, whether or not it says so in words known here.
+        assert!(ng(j("sh -c ./check.sh", 126, "")));
+        assert!(ng(j(
+            "npm test",
+            127,
+            "sh: 1: eslint: inaccessible or not found"
+        )));
+        // npm could not start the script. Older versions wrote it in capitals (`npm ping`'s page).
+        assert!(ng(j("npm test", 1, "npm ERR! code E404")));
+        assert_eq!(j("npm test", 1, "2 of 3 checks held"), Failed);
+        // Of yarn and pnpm that is not known, so a pass has to show as a failure does.
+        for (code, sum) in [(0, "3 of 3 checks held"), (1, "2 of 3 checks held")] {
+            assert!(ng(j("yarn test", code, sum)));
+        }
+        assert_eq!(j("pnpm run test", 0, "  3 passing (5ms)"), Passed);
+        assert_eq!(j("pnpm test", 1, "  2 passing (5ms)\n  1 failing"), Failed);
         // ...while a mixed `go test ./...` that passed a package still passes,
         assert_eq!(
             j(

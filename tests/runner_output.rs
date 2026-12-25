@@ -6,15 +6,21 @@
 //! output alone (`seen`). The reading may miss an answer. It may not invent one, and it may
 //! not find failures more easily than passes, because a trial counts them.
 
+use anamnesis::check::split_command;
+use anamnesis::hook::{judge_run, RunFacts, RunJudgement};
 use anamnesis::seen::{read, Seen};
 use std::path::Path;
 
 struct Run {
     name: String,
     cmd: String,
+    typed: String,
+    code: i64,
     ended: String,
     out: String,
     seen: Seen,
+    facts: RunFacts,
+    graded: String,
 }
 
 fn captured() -> Vec<Run> {
@@ -30,12 +36,21 @@ fn captured() -> Vec<Run> {
         .map(|r| Run {
             name: text(&r["name"]),
             cmd: text(&r["cmd"]),
+            typed: text(r.get("typed").unwrap_or(&r["cmd"])),
+            code: r["code"].as_i64().unwrap(),
             ended: text(&r["ended"]),
             out: format!("{}\n{}", text(&r["stdout"]), text(&r["stderr"])),
             seen: Seen {
                 outcome: word(&r["seen"][0]),
                 by: word(&r["seen"][1]),
             },
+            // As `ana run` reads them: each stream by itself, then together.
+            facts: {
+                let mut facts = RunFacts::of(&text(&r["stdout"]));
+                facts.merge(&RunFacts::of(&text(&r["stderr"])));
+                facts
+            },
+            graded: text(&r["graded"]),
         })
         .collect()
 }
@@ -54,7 +69,7 @@ fn outcome(cmd: &str, out: &str) -> &'static str {
 #[test]
 fn every_captured_run_is_read_as_recorded() {
     let runs = captured();
-    assert!(runs.len() >= 222, "only {} runs were read", runs.len());
+    assert!(runs.len() >= 263, "only {} runs were read", runs.len());
     for r in &runs {
         assert_eq!(read(&r.cmd, &r.out), r.seen, "{}: `{}`", r.name, r.cmd);
     }
@@ -62,7 +77,7 @@ fn every_captured_run_is_read_as_recorded() {
 
 /// Where the output says something other than what happened, the reader is wrong with it.
 /// These are the ones known; a new one has to be named here.
-const MISREAD: [&str; 5] = [
+const MISREAD: [&str; 8] = [
     // The test itself printed `test result: FAILED. 0 passed; 3 failed;` under --nocapture.
     "cargo-fake-summary-nocapture",
     // go prints `ok` for a package whose every test was skipped, only listed or filtered out
@@ -72,6 +87,12 @@ const MISREAD: [&str; 5] = [
     "go-bench-no-benchmarks",
     // Interrupted after two tests, and pytest's last line says `2 passed`.
     "pytest-keyboard-interrupt",
+    // `BUILD FAILED`, before any test: a library could not be fetched.
+    "gradle-library-not-there",
+    // `error: test failed`, says cargo of a test binary that it could not start, or that
+    // something killed.
+    "cargo-emulator-missing",
+    "cargo-test-killed",
 ];
 
 #[test]
@@ -315,6 +336,75 @@ fn node_totals_that_do_not_add_up_are_no_pass() {
     }
 }
 
+/// Two runners that are not installed here, in the words of their own documentation: bun's page
+/// (bun.com/docs/test) and Surefire's on running failed tests again, with `TestSetStats` in its
+/// source for the line it prints after each class.
+#[test]
+fn bun_and_maven_are_read_from_their_documented_words() {
+    let class = "[INFO] Running com.example.AppTest\n[INFO] Tests run: 3, Failures: 0, Errors: 0, \
+                 Skipped: 0, Time elapsed: 0.05 s -- in com.example.AppTest\n[INFO] Results:\n";
+    let maven = |last: &str| format!("{class}{last}");
+    let bun = |totals: &str| format!("{totals}\nRan 10 tests across 2 files. [50.00ms]");
+    for (cmd, out, want, by) in [
+        ("bun test", bun(" 2 pass\n 8 fail"), "fail", "runner"),
+        ("bun test", bun(" 10 pass\n 0 fail"), "pass", "runner"),
+        (
+            "bun test",
+            bun(" 0 pass\n 10 skip\n 0 fail"),
+            "unknown",
+            "empty",
+        ),
+        // A file that throws while it loads is an error of its own.
+        (
+            "bun test",
+            bun(" 9 pass\n 0 fail\n 1 error"),
+            "fail",
+            "runner",
+        ),
+        // One word of the three is not a total.
+        ("tsc; bun test | head", "1 error".into(), "unknown", "none"),
+        (
+            "mvn test",
+            maven("[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0"),
+            "pass",
+            "runner",
+        ),
+        // The page's own line, and so without the level that Maven puts first.
+        (
+            "mvn test",
+            maven("Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Flakes: 1"),
+            "pass",
+            "runner",
+        ),
+        (
+            "mvn test",
+            maven("[ERROR] Tests run: 3, Failures: 1, Errors: 0, Skipped: 0"),
+            "fail",
+            "runner",
+        ),
+        (
+            "mvn test",
+            maven("[ERROR] Tests run: 3, Failures: 0, Errors: 2, Skipped: 0"),
+            "fail",
+            "runner",
+        ),
+        (
+            "mvn test",
+            maven("[WARNING] Tests run: 3, Failures: 0, Errors: 0, Skipped: 3"),
+            "unknown",
+            "empty",
+        ),
+        // The line after a class is not the last one. The next class may fail.
+        ("mvn test | head -3", class.into(), "unknown", "none"),
+    ] {
+        assert_eq!(
+            read(cmd, &out),
+            Seen { outcome: want, by },
+            "`{cmd}` printed {out:?}"
+        );
+    }
+}
+
 /// cargo has last words for a failure even when its result line is out of sight.
 #[test]
 fn the_last_lines_of_a_failed_cargo_run_are_enough() {
@@ -387,6 +477,10 @@ fn text_that_only_resembles_a_closing_line_is_not_read() {
         ("npm test", "8 passed, 0 failed"),
         ("make test", "OK\nFAILED (see above)"),
         ("./check.sh && npm test", "FAIL"),
+        (
+            "mvn test",
+            "expected: Tests run: 3, Failures: 1, Errors: 0, Skipped: 0",
+        ),
         // No number of seconds, and no number of tests.
         ("pytest", "=== 1 failed, 3 passed in minutes ==="),
         ("pytest", "=== x failed, 3 passed in 0.12s ==="),
@@ -519,6 +613,184 @@ fn a_failed_test_named_beside_a_pass_withholds_the_pass() {
                 by: "partial"
             },
             "`{cmd}` printed {cut:?}"
+        );
+    }
+}
+
+/// What `ana run` makes of a command: `pass`, `fail`, or `none` when it is not graded.
+fn grade(argv: &[String], code: i64, facts: &RunFacts) -> &'static str {
+    match judge_run(argv, code, facts) {
+        RunJudgement::Passed => "pass",
+        RunJudgement::Failed => "fail",
+        RunJudgement::NotGraded(_) => "none",
+    }
+}
+
+fn graded(r: &Run) -> &'static str {
+    let argv = if r.typed.contains(['|', ';', '&', '$', '=', '*']) {
+        ["bash", "-c", &r.typed].map(String::from).to_vec()
+    } else {
+        split_command(&r.typed).unwrap()
+    };
+    grade(&argv, r.code, &r.facts)
+}
+
+/// Graded wrong so far, nearly all of them runs that tested nothing or that a pipe or a signal
+/// cut short. The fixes that follow take them off this list.
+const NOT_YET: [&str; 69] = [
+    "cargo-pipe-tail-fail",
+    "cargo-timeout-1s-test-sleeps-5s",
+    "cargo-unknown-subcommand",
+    "dart-no-test-dir",
+    "dart-pipe-tail-fail",
+    "dart-skip-only",
+    "flutter-no-test-files",
+    "gradle-no-test-sources",
+    "gradle-pipe-tail-fail",
+    "go-all-tests-skipped",
+    "go-run-zzz-matches-nothing",
+    "go-count-0",
+    "go-c-compile-only",
+    "go-bench-no-benchmarks",
+    "make-target-missing",
+    "make-folder-named-test",
+    "make-no-makefile",
+    "make-n-dry-run",
+    "make-recipe-killed-kill9",
+    "make-minus-ignores-failure",
+    "make-check-nothing-to-do",
+    "ctest-no-tests-defined",
+    "ctest-R-matches-nothing",
+    "ctest-N-list-only",
+    "ctest-program-missing",
+    "ctest-no-tests-error",
+    "ctest-never-configured-with-cmakelists",
+    "ctest-never-configured-empty-folder",
+    "go-test-sleeps-5s-timeout-1",
+    "make-recipe-sleeps-5s-timeout-1",
+    "go-fail-pipe-tail3",
+    "make-fail-pipe-tail3",
+    "ctest-fail-pipe-tail3",
+    "node-one-todo",
+    "node-all-skipped",
+    "node-file-without-tests",
+    "node-glob-matches-nothing",
+    "node-empty-project",
+    "node-name-pattern-matches-nothing",
+    "npm-test-nothing-matched",
+    "npm-test-name-zzz-pass",
+    "npm-test-name-zzz-fail",
+    "npm-test-if-present-no-script",
+    "vitest-all-skipped",
+    "vitest-passWithNoTests",
+    "vitest-t-zzz",
+    "jest-all-skipped",
+    "jest-t-zzz",
+    "mocha-no-test-files",
+    "mocha-grep-zzz",
+    "mocha-all-pending",
+    "node-fail-tail3",
+    "vitest-fail-tail3",
+    "jest-fail-tail3",
+    "pytest-all-skipped",
+    "unittest-all-skipped",
+    "unittest-discover-nothere",
+    "timeout1-pytest-q",
+    "pytest-fail-pipe-tail1",
+    "pytest-fail-pipe-tail3",
+    "pytest-fail-pipe-grep",
+    "pytest-pass-pipe-grep",
+    "unittest-fail-pipe-tail1",
+    "unittest-fail-pipe-tail3",
+    "unittest-fail-pipe-grep",
+    "flutter-no-test-dir",
+    "vitest-list",
+    "timeout1-node",
+    "timeout1-npm",
+];
+
+#[test]
+fn every_captured_run_is_graded_as_it_ended() {
+    let mut wrong = Vec::new();
+    for r in captured() {
+        let known = NOT_YET.contains(&r.name.as_str());
+        match graded(&r) == r.graded {
+            true if known => wrong.push(format!("{} is right now: take it off the list", r.name)),
+            false if !known => wrong.push(format!("{}: {}, not {}", r.name, graded(&r), r.graded)),
+            _ => {}
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} runs:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// bun and Maven again, now with an exit status beside their words.
+#[test]
+fn bun_and_maven_are_graded_by_their_documented_words() {
+    let bun = |totals: &str| format!("{totals}\nRan 10 tests across 2 files. [50.00ms]");
+    const WANTS: &str = "ENOENT: no such file or directory, open 'out/report.csv'\n";
+    const CLASS: &str = "Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.05 s";
+    let class = |numbers: &str, mark: &str| {
+        format!("[ERROR] Tests run: 3, {numbers}, Skipped: 0, Time elapsed: 0.05 s <<< {mark}!")
+    };
+    for (cmd, code, out, want) in [
+        ("bun test", 0, bun(" 10 pass\n 0 fail"), "pass"),
+        ("bun test", 1, bun(" 2 pass\n 8 fail"), "fail"),
+        // A failed test may say that a file is missing. A file that did not load may not count.
+        (
+            "bun test",
+            1,
+            bun(&format!("{WANTS} 0 pass\n 1 fail")),
+            "fail",
+        ),
+        (
+            "bun test",
+            1,
+            bun(&format!("{WANTS} 0 pass\n 1 fail\n 1 error")),
+            "none",
+        ),
+        (
+            "bun test",
+            1,
+            bun(&format!("{WANTS} 9 pass\n 1 fail\n 1 error")),
+            "fail",
+        ),
+        (
+            "mvn test",
+            0,
+            format!("[INFO] {CLASS}\n[INFO] BUILD SUCCESS"),
+            "pass",
+        ),
+        // The tests passed and a later step of the build did not. `3, Failures: 0` is no failure.
+        (
+            "mvn test",
+            1,
+            format!("[INFO] {CLASS}\n[INFO] BUILD FAILURE"),
+            "none",
+        ),
+        // The totals are out of sight, and the line of a class says enough.
+        (
+            "mvn test",
+            1,
+            class("Failures: 1, Errors: 0", "FAILURE"),
+            "fail",
+        ),
+        (
+            "mvn test",
+            1,
+            class("Failures: 0, Errors: 1", "ERROR"),
+            "fail",
+        ),
+    ] {
+        let argv = split_command(cmd).unwrap();
+        assert_eq!(
+            grade(&argv, code, &RunFacts::of(&out)),
+            want,
+            "`{cmd}`: {out}"
         );
     }
 }

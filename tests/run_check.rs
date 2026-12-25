@@ -301,6 +301,57 @@ fn the_ledger_is_not_locked_while_the_command_runs() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// `npm test` passes on the status of a script that is the project's own. It was judged like a
+/// runner whose failures have to show in words this tool knows, so a passing suite was graded
+/// TRUE and a failing one left open: a claim about it could be right and never wrong. The stub
+/// prints what the real npm printed over toy projects (`fixtures/runner_output.json`).
+#[cfg(unix)]
+#[test]
+fn a_failing_npm_test_is_graded_as_surely_as_a_passing_one() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = workdir("npm");
+    let ledger = dir.join("l.json");
+    let npm = dir.join("npm");
+    fs::write(
+        &npm,
+        "#!/bin/sh\nd=$(dirname \"$0\")\ncat \"$d/out\"; cat \"$d/err\" >&2\nexit \"$(cat \"$d/code\")\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&npm, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runner_output.json");
+    let doc: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(fixture).unwrap()).unwrap();
+    for (name, want) in [
+        ("npm-test-pass", Some("true")),
+        ("npm-test-fail", Some("false")),
+        // The project's own check, in its own words.
+        ("npm-own-check-pass", Some("true")),
+        ("npm-own-check-fail", Some("false")),
+        // npm had nothing to run, or the script named a program that is not there.
+        ("npm-test-no-test-script", None),
+        ("npm-test-missing-program", None),
+    ] {
+        let runs = doc["runs"].as_array().unwrap();
+        let run = runs.iter().find(|r| r["name"] == name).unwrap();
+        let code = run["code"].as_i64().unwrap();
+        fs::write(dir.join("out"), run["stdout"].as_str().unwrap()).unwrap();
+        fs::write(dir.join("err"), run["stderr"].as_str().unwrap()).unwrap();
+        fs::write(dir.join("code"), code.to_string()).unwrap();
+        let id = add_pinned(&ledger, name, "npm test");
+        let o = Command::new(ANA)
+            .env("PATH", &path)
+            .arg("--data")
+            .arg(&ledger)
+            .args(["run", &id, "--", "npm", "test"])
+            .output()
+            .unwrap();
+        assert_eq!(o.status.code().map(i64::from), Some(code), "{name}");
+        assert_eq!(outcome(&ledger, &id).as_deref(), want, "{name}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// A command killed by a signal has no exit status. Nothing says whether the check
 /// passed, so nothing is graded.
 #[test]

@@ -564,6 +564,44 @@ fn a_cargo_pass_needs_to_have_run_a_test() {
     let _ = fs::remove_dir_all(&s.dir);
 }
 
+/// The hook sees less than `ana run` does, so it may leave a claim open where that would grade
+/// it. What it does grade has to be how the run ended, whatever the runner and its exit status:
+/// `npm test` and `dart test` print no word that the hook knew for a failure, so it graded only
+/// their passes.
+#[test]
+fn the_hook_grades_a_captured_run_as_it_ended_or_leaves_it_open() {
+    const GRADED_WRONG: [&str; 6] = [
+        // go says `ok` when every test was skipped, and when it was asked for benchmarks only.
+        "go-all-tests-skipped",
+        "go-bench-no-benchmarks",
+        // Nothing was tested, and the output says so in words that are not read yet.
+        "go-count-0",
+        "go-run-zzz-matches-nothing",
+        "npm-test-name-zzz-fail",
+        "npm-test-name-zzz-pass",
+    ];
+    let s = setup("captured");
+    let open = fs::read_to_string(&s.ledger).unwrap();
+    let (mut graded, mut wrong) = ([0, 0], Vec::new());
+    for run in captured_runs() {
+        let (out, code) = printed(&run);
+        let typed = run.get("typed").unwrap_or(&run["cmd"]);
+        finished(&s, typed.as_str().unwrap(), code, &out);
+        if let Some((outcome, ..)) = resolution(&s) {
+            let failed = outcome == "false";
+            graded[usize::from(failed)] += 1;
+            if run["graded"] != if failed { "fail" } else { "pass" } {
+                wrong.push(run["name"].as_str().unwrap().to_string());
+            }
+            fs::write(&s.ledger, &open).unwrap();
+        }
+    }
+    let _ = fs::remove_dir_all(&s.dir);
+    wrong.sort();
+    assert_eq!(wrong, GRADED_WRONG);
+    assert_eq!(graded, [26, 63], "passes and failures graded");
+}
+
 /// nextest exits 100 on a failed run and prints a summary, not `test result: FAILED`, so
 /// a failure was never graded while a pass was. Not recognised yet: neither is graded.
 #[test]
@@ -776,17 +814,15 @@ fn every_test_run_leaves_one_outcome_line_and_nothing_else_does() {
     assert!(!text.contains("cargo test"), "the command leaked: {text}");
 }
 
-/// What a real run printed, and its exit status (`fixtures/runner_output.json`).
-#[cfg(unix)]
-fn captured_run(name: &str) -> (String, i64) {
+/// Every run captured from a real runner (`fixtures/runner_output.json`).
+fn captured_runs() -> Vec<serde_json::Value> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runner_output.json");
     let doc: serde_json::Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
-    let run = doc["runs"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["name"] == name)
-        .unwrap_or_else(|| panic!("no captured run named {name}"));
+    doc["runs"].as_array().unwrap().clone()
+}
+
+/// What a real run printed, and its exit status.
+fn printed(run: &serde_json::Value) -> (String, i64) {
     let out = format!(
         "{}{}",
         run["stdout"].as_str().unwrap(),
@@ -795,9 +831,17 @@ fn captured_run(name: &str) -> (String, i64) {
     (out, run["code"].as_i64().unwrap())
 }
 
+#[cfg(unix)]
+fn captured_run(name: &str) -> (String, i64) {
+    let run = captured_runs()
+        .into_iter()
+        .find(|r| r["name"] == name)
+        .unwrap_or_else(|| panic!("no captured run named {name}"));
+    printed(&run)
+}
+
 /// Hand the hook a finished command the way Claude Code does: a status of 0 is a
 /// `PostToolUse`, any other a `PostToolUseFailure` with the output inside `error`.
-#[cfg(unix)]
 fn finished(s: &Setup, command: &str, code: i64, out: &str) {
     let (event, name) = match code {
         0 => ("post-tool", "pass_cargo_test"),

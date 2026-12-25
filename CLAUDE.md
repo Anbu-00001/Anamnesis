@@ -99,14 +99,17 @@ not the same as knowing how sure to be (calibration).** The report shows both.
   way, reading what is gained and what is lost, because a false `ana_run` flatters the
   compliance figure and a false refusal costs a turn. `origin_here` stamps claims with their
   session. See `docs/MEASUREMENT.md`, addenda 1 and 2.
-- [src/seen.rs](src/seen.rs) — how a run ended by the runner's own closing line, for the
-  outcome log (`seen`, `seen_by`) and never for a grade. Agents pipe or chain nearly every run,
-  so the exit status a grade needs is hidden, and before this the log could say how none of
-  4,366 replayed runs had ended. Only a line that closes a run counts: `FAILED x::y` has no
-  counterpart when x passes, and a log that sees failures more easily than passes is biased. For
-  the same reason one answer beside a second run whose end is hidden is `unknown`, a failure as
-  much as a pass. A new format comes with a captured pass and a captured failure in
-  `tests/fixtures/runner_output.json`, never with a line written by hand.
+- [src/seen.rs](src/seen.rs) — how a run ended by the runner's own closing line. The outcome log
+  takes it as it is (`seen`, `seen_by`): agents pipe or chain nearly every run, so the exit status
+  a grade needs is hidden, and before this the log could say how none of 4,366 replayed runs had
+  ended. The grader never takes it alone. `hook::judge` holds it against the exit status
+  (`Reader::ended`), to tell a failed test from a runner that merely stopped, and a pass from a
+  run of nothing. Only a line that closes a run counts: `FAILED x::y` has no counterpart when x
+  passes, and a log that sees failures more easily than passes is biased. For the same reason one
+  answer beside a second run whose end is hidden is `unknown`, a failure as much as a pass. A new
+  format comes with a captured pass and a captured failure in
+  `tests/fixtures/runner_output.json`, or for a runner nobody here can run, with the line quoted
+  from its documentation. The same file says how `ana run` should grade each run (`graded`).
 - [src/bet.rs](src/bet.rs) — the person's bets on the agent (`?70` typed as a whole prompt):
   blocked by the UserPromptSubmit hook so it never reaches the model, stored in `bets.json`
   (never the agent ledger, which the agent's tools read), graded by the first test run after
