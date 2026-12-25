@@ -115,6 +115,18 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   and no, true and false, y and n, t and f, 1 and 0, and refuses the rest with the claim still
   open. `predict` took a date in the past, by which the answer may be known. It now asks the rule
   that `ana add` asks.
+- **The report could say two opposite things on one page.** Of six graded calls the full report
+  said "trust the bold ones" and the plain one that it could not tell. Neither judges the order of
+  fewer than 20 calls now. The cat was called `NOTHING OFF YET`, with a calibration of 100/100,
+  over an error that the evidence test had proven. And over signs without proof (an e-value from 3
+  to 20, or an error of 1.5 times its noise floor) the plain report said that nothing needs
+  correcting, and in the next line gave a correction. It now says that there are signs, and so do
+  the badge (`Nothing proven yet`) and the line that opens a session.
+- **An error that the evidence test calls real is the verdict now, however small it is.** The
+  verdict also asked for a calibration error over its noise floor. A lean of five points spread
+  over eleven levels stays under that floor, and read `DIALED IN, no miscalibration found` beside
+  `miscalibration is REAL`. False alarms hardly grow: of 600 made-up forecasters without any error,
+  each looked at ten times, 7 were ever told of one, and 6 by the old rule. The bound is 30.
 - **`--interval 120 180` was refused**, though the README showed it so, and more than a third of
   the intervals agents typed had that form. `ana add` and `ana update` now read two numbers as
   `120..180`. A range that begins below zero (`-5..5`), and `ana resolve <id> --value -3`, no

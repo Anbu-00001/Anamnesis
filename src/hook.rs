@@ -18,7 +18,7 @@ use chrono::{NaiveDate, Utc};
 use serde_json::{json, Value};
 
 use crate::model::{Claim, Ledger, Outcome, Resolution, ResolvedBy};
-use crate::report::{ReportData, Verdict};
+use crate::report::{signs_short_of_proof, ReportData, Verdict};
 use crate::seen::{self, Reader};
 use crate::store;
 use crate::untrusted;
@@ -200,6 +200,9 @@ fn standing_line(d: &ReportData) -> Option<String> {
         Verdict::Withheld => format!(
             "NO VERDICT: {} of your {} settled claims {}, so no reading of your {n} graded calls can be trusted. Resolve a claim when it answers, even when it went against you; void only a question that stopped making sense, and reword only before the answer is in sight.",
             d.voids.edited().0, d.voids.settled, d.voids.edited().1
+        ),
+        Verdict::NoEvidenceOfMiscalibration if signs_short_of_proof(d) => format!(
+            "no miscalibration proven across {n} graded calls, but there are signs that your confidence is off — see `ana report`"
         ),
         Verdict::NoEvidenceOfMiscalibration => format!(
             "no miscalibration found across {n} graded calls — which is not proof you are calibrated, only that nothing shows otherwise"
@@ -2068,6 +2071,36 @@ mod tests {
         };
         assert!(line("2025-12-31").is_some_and(|l| l.contains("your 9 graded calls")));
         assert_eq!(line("2026-06-01"), None);
+    }
+
+    /// The line an agent opens every session with. At an e-value of 3 its numbers start to be
+    /// corrected, and it was still told that nothing shows they are off.
+    #[test]
+    fn the_standing_line_tells_of_signs_that_prove_nothing_yet() {
+        let line = |hits: usize| {
+            let claims: Vec<_> = (0..60)
+                .map(|i| {
+                    let sure = i % 2 == 0;
+                    let as_said = i / 2 * hits / 30 != (i / 2 + 1) * hits / 30;
+                    let came_true = sure == as_said;
+                    serde_json::json!({
+                        "id": format!("c{i:02}"), "statement": "s", "tags": ["who:claude"],
+                        "created_at": "2025-06-01T00:00:00Z", "kind": "binary",
+                        "forecasts": [{"at": "2025-06-01T00:00:00Z",
+                                       "prob": if sure { 0.9 } else { 0.1 }}],
+                        "resolution": {"at": "2025-06-01T01:00:00Z", "outcome": came_true.to_string()}
+                    })
+                })
+                .collect();
+            let ledger: Ledger =
+                serde_json::from_value(serde_json::json!({ "claims": claims })).unwrap();
+            standing_line(&ReportData::compute(&ledger, None, 10, today_for_test())).unwrap()
+        };
+        let nothing = "only that nothing shows otherwise";
+        assert!(line(27).contains(nothing), "{}", line(27));
+        let signs = line(23);
+        assert!(!signs.contains(nothing), "{signs}");
+        assert!(signs.contains("there are signs"), "{signs}");
     }
 
     /// A voided claim is nobody's to resolve, so the list of what is due leaves it out.

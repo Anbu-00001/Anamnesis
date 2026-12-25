@@ -222,6 +222,17 @@ fn mcb_ratio(d: &ReportData) -> Option<f64> {
         _ => None,
     }
 }
+
+/// Signs of an error that prove nothing yet: an e-value at which `decide` begins to correct your
+/// numbers, or an error well over its noise floor in a record of some size. The verdict stays at
+/// "no miscalibration found"; what is said beside it may not be "nothing is off".
+pub fn signs_short_of_proof(d: &ReportData) -> bool {
+    d.verdict == Verdict::NoEvidenceOfMiscalibration
+        && (d.eprocess.is_some_and(|e| e >= RECAL_MIN_E)
+            || d.resolved_binary >= VERDICT_CONFIDENT_N
+                && mcb_ratio(d).is_some_and(|r| r >= MCB_RATIO_NOTABLE))
+}
+
 /// How far a directional (yes/no) lean has to run before it is the headline
 /// rather than a footnote.
 const BIAS_DOMINATES: f64 = 0.1;
@@ -571,12 +582,6 @@ pub fn verdict_from(
     if n < VERDICT_MIN_N {
         return Verdict::InsufficientData;
     }
-    let demonstrated = eprocess.is_some_and(|e| e >= EVIDENCE_ALARM);
-    let above_floor = match (mcb, mcb_floor) {
-        (Some(m), Some(f)) => m > f,
-        (Some(m), None) => m > 0.0,
-        _ => false,
-    };
 
     // Ranking outranks calibration, whenever the forecasts sort nothing.
     //
@@ -596,8 +601,11 @@ pub fn verdict_from(
         return Verdict::CalibratedButUninformative;
     }
 
-    if demonstrated && above_floor {
-        // Real miscalibration. Now, and only now, look at the direction.
+    if eprocess.is_some_and(|e| e >= EVIDENCE_ALARM) {
+        // Real miscalibration, whatever its size: the evidence test alone says what is real. It
+        // took an error over its noise floor as well, and a steady lean of five points spread over
+        // eleven levels stays under that floor at an e-value past 1,000. Now, and only now, look
+        // at the direction.
         let bias = directional_bias.unwrap_or(0.0);
         if bias.abs() >= BIAS_DOMINATES && bias.abs() > confidence_gap.map_or(0.0, f64::abs) {
             return if bias > 0.0 {
@@ -1877,7 +1885,9 @@ pub fn render(ledger: &Ledger, tag_filter: Option<&str>, bins: usize, today: Nai
             // Selective prediction — error among your surest calls vs all (when to act).
             if let Some(sel) = &d.selective {
                 if d.resolved_binary >= 6 {
-                    let verdict = if sel.risk_full < 0.005 {
+                    let verdict = if d.resolved_binary < VERDICT_MIN_N {
+                        "too few calls to read anything from that"
+                    } else if sel.risk_full < 0.005 {
                         "no misses to separate"
                     } else if sel.risk_half < sel.risk_full - 0.05 {
                         "your confidence ranks your calls — trust the bold ones"
@@ -2526,6 +2536,9 @@ fn plain_summary(d: &ReportData) -> PlainSummary {
         {
             ("Nothing found yet".into(), "unknown")
         }
+        Verdict::NoEvidenceOfMiscalibration if signs_short_of_proof(d) => {
+            ("Nothing proven yet".into(), "unknown")
+        }
         Verdict::NoEvidenceOfMiscalibration => ("No miscalibration found".into(), "good"),
     };
     if let (Some(conf), Some(acc)) = (d.mean_confidence, d.accuracy) {
@@ -2543,6 +2556,7 @@ fn plain_summary(d: &ReportData) -> PlainSummary {
             Verdict::InsufficientData => "Too few graded calls to say whether that's luck or judgement.",
             Verdict::Withheld => "No reading is given. More than one in ten of the settled calls were voided, and the ones that get voided are the ones that went badly, so these numbers describe a record that has been tidied. Resolve a call when it answers, even when it went against you; a void is for a question that stopped making sense.",
             Verdict::MiscalibratedBothWays => "Your errors run BOTH ways — too sure at one end of your range and not sure enough at the other. They cancel in the average, so there is no single direction to shade: look at the reliability diagram to see where each half goes wrong.",
+            Verdict::NoEvidenceOfMiscalibration if signs_short_of_proof(d) => "There are signs that your confidence is off, and no proof yet: see below whether this is real.",
             Verdict::NoEvidenceOfMiscalibration => "Nothing in the record shows your confidence is off. That is not the same as proof it's right — the test can miss patterns, and a small record hides a lot.",
         };
         // A withheld verdict gives no reading, so it does not quote the accuracy
@@ -2562,7 +2576,7 @@ fn plain_summary(d: &ReportData) -> PlainSummary {
     // — Discrimination —
     let disc = match d.auc {
         None => "Everything you've logged so far turned out the same way, so there's nothing to sort yet.".to_string(),
-        Some(_) if n < 12 => format!("Can't tell from {n} call(s) yet — sorting your good calls from your bad ones needs more answers before it means anything."),
+        Some(_) if n < VERDICT_MIN_N => format!("Can't tell from {n} call(s) yet — sorting your good calls from your bad ones needs more answers before it means anything."),
         Some(a) if a >= 0.70 => "Yes — the calls you're more confident about come true noticeably more often than the ones you're unsure of.".to_string(),
         Some(a) if a >= 0.55 => "Somewhat — your confidence points the right way, but not sharply.".to_string(),
         Some(_) => "Not really — your confidence isn't tracking which calls actually come true. Of everything here, that's the one most worth fixing.".to_string(),
@@ -2690,7 +2704,7 @@ fn plain_summary(d: &ReportData) -> PlainSummary {
             ));
         }
     }
-    if n < 12 {
+    if n < VERDICT_MIN_N {
         actions.push(format!(
             "Don't over-read {n} prediction(s) — keep logging and the picture sharpens."
         ));
@@ -2729,6 +2743,9 @@ fn plain_summary(d: &ReportData) -> PlainSummary {
                 mcb_ratio(d).unwrap_or(1.0)
             )
         }
+        Verdict::NoEvidenceOfMiscalibration if signs_short_of_proof(d) => {
+            "There are signs that your confidence is off, but no proof yet.".to_string()
+        }
         Verdict::NoEvidenceOfMiscalibration if n >= VERDICT_CONFIDENT_N => format!(
             "Neither check finds your confidence off — which is not the same as proof that it is right.{}",
             sensitivity_note(d).map(|s| format!(" {s}.")).unwrap_or_default()
@@ -2765,8 +2782,9 @@ fn plain_summary(d: &ReportData) -> PlainSummary {
 }
 
 // A calibration cat whose face is the state of your judgement. Its mood is chosen
-// by a 0–100 calibration score — `|confidence gap|` folded into four 25-point bands
-// — so the agent's standing reads at a glance before a single number is parsed.
+// by a 0–100 calibration score — the calibration error over its noise floor, folded into
+// four 25-point bands — so the agent's standing reads at a glance before a single number
+// is parsed.
 // Pure ASCII faces, no emoji: emoji width is font-dependent and misaligns or boxes
 // in many terminals (and looks broken inside a Markdown code block). The mood NAME
 // and gloss carry the meaning; the emoji legend lives only in prose docs.
@@ -2804,10 +2822,19 @@ fn mood(d: &ReportData) -> Mood {
         (Some(m), None) => Some(m.max(0.0)),
         _ => None,
     };
+    // Whether something is off, for sure or by the signs. An error can be proven and still so small
+    // that it rounds to nothing: 3 points at 2,400 calls were "NOTHING OFF YET, calibration
+    // 100/100, miscalibrated both ways".
+    let off = signs_short_of_proof(d)
+        || !matches!(
+            d.verdict,
+            Verdict::NoEvidenceOfMiscalibration | Verdict::CalibratedButUninformative
+        );
     let score = if matches!(d.verdict, Verdict::InsufficientData | Verdict::Withheld) {
         None
     } else {
-        excess.map(|e| (100.0 * (1.0 - (e / MOOD_WORST_EXCESS).min(1.0))).round() as u32)
+        let best = if off { 99.0_f64 } else { 100.0 };
+        excess.map(|e| best.min((100.0 * (1.0 - (e / MOOD_WORST_EXCESS).min(1.0))).round()) as u32)
     };
     let dir = match d.verdict {
         Verdict::InsufficientData => "not enough graded calls to judge yet",
@@ -2843,6 +2870,7 @@ fn mood(d: &ReportData) -> Mood {
         // 30% too extreme.
         Some(s)
             if s >= 75
+                && !off
                 && d.evidence_n >= VERDICT_CONFIDENT_N
                 && mcb_ratio(d).is_none_or(|r| r <= 1.0)
                 && d.sensitivity.is_none_or(|r| r >= DIALED_MIN_SENSITIVITY)
@@ -2850,7 +2878,7 @@ fn mood(d: &ReportData) -> Mood {
         {
             (CAT_DIALED, "DIALED IN")
         }
-        Some(s) if s >= 75 => (CAT_CLOSE, "NOTHING OFF YET"),
+        Some(s) if s >= 75 && !off => (CAT_CLOSE, "NOTHING OFF YET"),
         Some(s) if s >= 50 => (CAT_CLOSE, "CLOSE"),
         Some(s) if s >= 25 => (CAT_DRIFT, "DRIFTING"),
         Some(_) => (CAT_OFF, "WAY OFF"),
@@ -3543,6 +3571,124 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&j).unwrap();
         assert_eq!(v["resolved"], 0);
         assert!(v["brier"].is_null());
+    }
+
+    /// Rows of (chance given, calls, how many came true), the hits spread evenly and the rows taken
+    /// in turn, so that the evidence test meets no run of luck.
+    fn rows(rows: &[(f64, usize, usize)]) -> Ledger {
+        let mut claims = Vec::new();
+        for i in 0..rows.iter().map(|r| r.1).max().unwrap() {
+            for (k, &(prob, n, hits)) in rows.iter().enumerate() {
+                if i < n {
+                    let came_true = i * hits / n != (i + 1) * hits / n;
+                    claims.push(binary(&format!("{i:05}{k}"), prob, came_true, &[]));
+                }
+            }
+        }
+        Ledger {
+            claims,
+            ..Default::default()
+        }
+    }
+
+    /// The plain report on one line, so that a sentence can be looked for whatever the wrapping.
+    fn plain_line(ledger: &Ledger) -> String {
+        let page = render_plain(ledger, None, 10, td());
+        page.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    /// The rich report said "trust the bold ones" of six calls, and the plain one of the same six
+    /// that it could not tell.
+    #[test]
+    fn no_view_judges_the_order_of_fewer_than_twenty_calls() {
+        for (n, judged) in [(6, false), (12, false), (19, false), (20, true)] {
+            let sure = usize::div_ceil(n, 2);
+            let ledger = rows(&[(0.9, sure, sure), (0.6, n - sure, 0)]);
+            let rich = render(&ledger, None, 10, td());
+            assert!(rich.contains("surest half 0%"), "{n}: {rich}");
+            assert_eq!(rich.contains("trust the bold ones"), judged, "{n}: {rich}");
+            let plain = plain_line(&ledger);
+            assert_eq!(plain.contains("Can't tell from"), !judged, "{n}: {plain}");
+            assert_eq!(plain.contains("Don't over-read"), !judged, "{n}: {plain}");
+        }
+    }
+
+    /// Between "nothing found" and "found" lie signs that prove nothing yet. The plain report said
+    /// over them that nothing needs correcting, and in the next line gave a correction.
+    #[test]
+    fn signs_short_of_proof_are_not_called_nothing() {
+        const NOTHING: [&str; 6] = [
+            "Nothing here needs correcting",
+            "Nothing in the record shows",
+            "Neither check finds",
+            "NOTHING OFF YET",
+            "DIALED IN",
+            "No miscalibration found",
+        ];
+        for (ledger, by_the_test, by_the_size) in [
+            (rows(&[(0.9, 60, 48)]), true, true),
+            (five_points_high(60), true, false),
+            (
+                rows(&[(0.3, 100, 18), (0.5, 100, 62), (0.7, 100, 58)]),
+                false,
+                true,
+            ),
+        ] {
+            let d = ReportData::compute(&ledger, None, 10, td());
+            assert_eq!(d.verdict, Verdict::NoEvidenceOfMiscalibration);
+            assert_eq!(d.eprocess.unwrap() >= RECAL_MIN_E, by_the_test);
+            assert_eq!(mcb_ratio(&d).unwrap() >= MCB_RATIO_NOTABLE, by_the_size);
+            let page = plain_line(&ledger) + &render_badge_svg(&ledger, None, 10, td());
+            for said in NOTHING {
+                assert!(!page.contains(said), "{said}: {page}");
+            }
+            assert!(page.contains("There are signs"), "{page}");
+            let corrected = page.contains("A correction has earned its place");
+            assert_eq!(corrected, by_the_test, "{page}");
+        }
+        // Where there are none, it is said as before.
+        let quiet = plain_line(&rows(&[(0.9, 100, 90), (0.1, 100, 10), (0.5, 100, 50)]));
+        for said in ["Nothing here needs correcting", "Neither check finds"] {
+            assert!(quiet.contains(said), "{said}: {quiet}");
+        }
+        assert!(quiet.contains("[DIALED IN] calibration 100/100"), "{quiet}");
+    }
+
+    /// `n` calls at each of eleven levels, all five points too high. Over so many levels that makes
+    /// a calibration error under its noise floor.
+    fn five_points_high(n: usize) -> Ledger {
+        rows(
+            &[0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95]
+                .map(|p: f64| (p, n, ((p - 0.05) * n as f64).round() as usize)),
+        )
+    }
+
+    /// "Is it real?" is answered by the evidence test alone, and the verdict is that answer. It also
+    /// asked for a calibration error over its floor, so one page could say "DIALED IN, no
+    /// miscalibration found" and "miscalibration is REAL".
+    #[test]
+    fn what_the_test_calls_real_is_in_the_verdict_however_small() {
+        let ledger = five_points_high(80);
+        let d = ReportData::compute(&ledger, None, 10, td());
+        assert!(d.eprocess.unwrap() >= EVIDENCE_ALARM);
+        assert!(mcb_ratio(&d).unwrap() < 1.0);
+        assert_eq!(d.verdict, Verdict::MiscalibratedBothWays);
+        let rich = render(&ledger, None, 10, td());
+        assert!(rich.contains("miscalibration is REAL"), "{rich}");
+        assert!(!rich.contains("NO MISCALIBRATION FOUND"), "{rich}");
+        assert_eq!(mood(&d).name, "CLOSE");
+    }
+
+    /// Off by three points at every level, over 2,400 calls: a small error, and a proven one. The
+    /// cat said "NOTHING OFF YET, calibration 100/100, miscalibrated both ways".
+    #[test]
+    fn a_proven_error_gets_no_friendly_name_and_no_full_score() {
+        let ledger = rows(&[(0.9, 800, 696), (0.1, 800, 56), (0.5, 800, 376)]);
+        let d = ReportData::compute(&ledger, None, 10, td());
+        assert_eq!(d.verdict, Verdict::MiscalibratedBothWays);
+        let cat = mood(&d);
+        assert_eq!(cat.name, "CLOSE");
+        assert!(cat.gloss.starts_with("calibration 99/100"), "{}", cat.gloss);
     }
 
     /// `decide --tag` and `recalibrate` are asked about one kind of call, and answer from it alone.

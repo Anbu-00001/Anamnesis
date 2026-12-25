@@ -239,7 +239,10 @@ not the same as knowing how sure to be (calibration).** The report shows both.
    card, `--json`, the MCP `calibration` tool and the hooks all read it. They used
    to each key off the confidence gap, in which over- and under-confidence cancel:
    a ledger with a −0.520 Brier skill had a gap of −1e-15 and was announced as
-   `[DIALED IN] · well calibrated`. Never derive a pass/fail from the gap. The
+   `[DIALED IN] · well calibrated`. Never derive a pass/fail from the gap. What the
+   evidence test calls real (e ≥ 20) is the verdict, however small the error is. Between "nothing
+   found" and "found" there is one test too, `signs_short_of_proof`: over such a record no
+   surface may say that nothing is off or that nothing needs correcting. The
    verdict is also **withheld** (`Verdict::Withheld`) when more than one in ten of the
    settled claims were voided or reworded (`ana amend --statement`), at whatever time,
    with at least three of them
