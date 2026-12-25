@@ -637,14 +637,11 @@ fn graded(r: &Run) -> &'static str {
 
 /// Graded wrong so far, nearly all of them runs that tested nothing or that a pipe or a signal
 /// cut short. The fixes that follow take them off this list.
-const NOT_YET: [&str; 69] = [
+const NOT_YET: [&str; 63] = [
     "cargo-pipe-tail-fail",
-    "cargo-timeout-1s-test-sleeps-5s",
     "cargo-unknown-subcommand",
-    "dart-no-test-dir",
     "dart-pipe-tail-fail",
     "dart-skip-only",
-    "flutter-no-test-files",
     "gradle-no-test-sources",
     "gradle-pipe-tail-fail",
     "go-all-tests-skipped",
@@ -666,7 +663,6 @@ const NOT_YET: [&str; 69] = [
     "ctest-no-tests-error",
     "ctest-never-configured-with-cmakelists",
     "ctest-never-configured-empty-folder",
-    "go-test-sleeps-5s-timeout-1",
     "make-recipe-sleeps-5s-timeout-1",
     "go-fail-pipe-tail3",
     "make-fail-pipe-tail3",
@@ -695,7 +691,6 @@ const NOT_YET: [&str; 69] = [
     "pytest-all-skipped",
     "unittest-all-skipped",
     "unittest-discover-nothere",
-    "timeout1-pytest-q",
     "pytest-fail-pipe-tail1",
     "pytest-fail-pipe-tail3",
     "pytest-fail-pipe-grep",
@@ -703,7 +698,6 @@ const NOT_YET: [&str; 69] = [
     "unittest-fail-pipe-tail1",
     "unittest-fail-pipe-tail3",
     "unittest-fail-pipe-grep",
-    "flutter-no-test-dir",
     "vitest-list",
     "timeout1-node",
     "timeout1-npm",
@@ -726,6 +720,92 @@ fn every_captured_run_is_graded_as_it_ended() {
         wrong.len(),
         wrong.join("\n")
     );
+}
+
+/// `nice cargo test nosuch` was graded TRUE where `cargo test nosuch` was left open: the rules of
+/// a runner looked at the first word alone, and agents wrap most of the runs they pin.
+#[test]
+fn a_wrapped_run_is_graded_like_the_run_itself() {
+    let words = |s: &str| split_command(s).unwrap();
+    let mut wrong = Vec::new();
+    for r in captured() {
+        if r.typed.contains(['|', ';', '&', '$', '=', '*']) {
+            continue; // a shell's work, not a program and its arguments
+        }
+        let mut wrapped: Vec<Vec<String>> = [
+            "nice",
+            "nice -n 19",
+            "nice --adjustment 5",
+            "timeout 10m",
+            "timeout -k 5 -s KILL 600",
+            "timeout --kill-after 5 --signal KILL 600",
+            "env -u CI",
+            "env -C sub",
+            "time -f %e -o times.txt",
+            "env CI=1 PYTHONPATH=. nice -n 19",
+            "uv run",
+        ]
+        .iter()
+        .map(|w| [words(w), words(&r.typed)].concat())
+        .collect();
+        for shell in [
+            "sh -c",
+            "dash -c",
+            "zsh -ic",
+            "nice bash -lc",
+            "bash --norc --noprofile -c",
+            "env CI=1 bash -euo pipefail -c",
+        ] {
+            wrapped.push([words(shell), vec![r.typed.clone()]].concat());
+        }
+        if let Some(args) = r.typed.strip_prefix("python3 ") {
+            wrapped.push(words(&format!("/opt/venv/bin/python3.12 -B {args}")));
+        }
+        for argv in wrapped {
+            let got = grade(&argv, r.code, &r.facts);
+            if got != graded(&r) {
+                wrong.push(format!("{got}, not {}: {}", graded(&r), argv.join(" ")));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} runs:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// A script that does more than run one command exits as its author arranged, so a runner named in
+/// it lends it no rules. pytest's own 1 is a failed suite only where its words say so.
+#[test]
+fn a_compound_script_is_graded_by_its_own_status() {
+    let grade = |shell: &str, script: &str| {
+        let argv = [shell, "-c", script].map(String::from);
+        judge_run(&argv, 1, &RunFacts::of(""))
+    };
+    for shell in ["sh", "bash", "dash", "zsh"] {
+        let one = grade(shell, "nice -n 19 pytest -q");
+        assert!(
+            matches!(one, RunJudgement::NotGraded(_)),
+            "{shell}: {one:?}"
+        );
+        for script in [
+            "pytest -q; ./check",
+            "pytest -q && ./check",
+            "pytest -q | ./check",
+            "pytest -q $WHICH",
+            "pytest -q `cat which`",
+            "pytest -q < answers",
+            "pytest -q > log",
+        ] {
+            assert_eq!(
+                grade(shell, script),
+                RunJudgement::Failed,
+                "{shell}: {script}"
+            );
+        }
+    }
 }
 
 /// bun and Maven again, now with an exit status beside their words.

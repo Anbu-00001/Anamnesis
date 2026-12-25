@@ -935,7 +935,9 @@ fn judge(runner: Runner, code: i64, facts: &RunFacts) -> RunJudgement {
 /// (`No module named pytest`, `command not found`). An audit of 0.5.0 found each of
 /// those graded FALSE, a failure that did not happen.
 pub fn judge_run(argv: &[String], code: i64, facts: &RunFacts) -> RunJudgement {
-    let toks: Vec<&str> = argv.iter().map(String::as_str).collect();
+    // `nice cargo test nosuch` is `cargo test nosuch`, and gets no better grade for it.
+    let words = crate::check::effective(argv);
+    let toks: Vec<&str> = words.iter().map(String::as_str).collect();
     if has_non_running_flag(&toks) {
         return RunJudgement::NotGraded("that command lists or builds tests without running them");
     }

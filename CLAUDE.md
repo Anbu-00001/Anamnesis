@@ -130,7 +130,9 @@ not the same as knowing how sure to be (calibration).** The report shows both.
   `counters/hook-<Event>.stat`: runs, last run, and bytes sent to the model, per event.
 - [src/check.rs](src/check.rs) — `ana add --check` / `ana run`: a claim pinned to the
   command that settles it, graded from that process's own exit status (`hook::judge_run`
-  shares the hook's runner rules). The hook leaves a pinned claim to `ana run`.
+  shares the hook's runner rules). The hook leaves a pinned claim to `ana run`. `effective` is
+  what a command comes down to, past `nice`, `env A=1` and `sh -c "one command"`: both the
+  refusal of a check that cannot fail and the grade go by it, since agents wrap most runs.
 - [src/demo.rs](src/demo.rs) — the fictional demo ledger, shared by `ana demo` and
   `examples/seed.rs` so they cannot drift.
 - [src/model.rs](src/model.rs) — domain types + serde. `Claim` is a palimpsest

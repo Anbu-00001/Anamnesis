@@ -286,11 +286,12 @@ fn command_in<'a, 'b>(mut toks: &'b [&'a str]) -> &'b [&'a str] {
             continue;
         }
         let takes_value: &[&str] = match *first {
-            "nice" => &["-n"],
-            "timeout" => &["-s", "-k"],
-            "env" => &["-u"],
-            "time" | "nohup" | "command" | "exec" | "eval" | "if" | "elif" | "else" | "then"
-            | "do" | "while" | "until" => &[],
+            "nice" => &["-n", "--adjustment"],
+            "timeout" => &["-s", "-k", "--signal", "--kill-after"],
+            "env" => &["-u", "-C"],
+            "time" => &["-f", "-o"],
+            "nohup" | "command" | "exec" | "eval" | "if" | "elif" | "else" | "then" | "do"
+            | "while" | "until" => &[],
             _ => break,
         };
         let mut rest = rest;
@@ -332,27 +333,39 @@ fn words(seg: &str) -> Vec<&str> {
 fn shell_body(seg: &str) -> Option<String> {
     let all = words(seg);
     let toks = command_in(&all);
-    if !matches!(program(toks.first()?), "bash" | "sh" | "zsh") {
-        return None;
-    }
-    // `-c`, `-lc`, or after other switches: `bash -euo pipefail -c "..."`.
-    let mut at = 1;
-    let flag = loop {
-        let t = *toks.get(at)?;
-        if !t.starts_with('-') || t.starts_with("--") {
-            return None;
-        }
-        if t.ends_with('c') {
-            break t;
-        }
-        at += 1 + usize::from(t.ends_with('o'));
-    };
+    let flag = toks[script_at(toks)? - 1];
     let at = seg.find(&format!(" {flag} "))? + flag.len() + 2;
     let body = seg[at..].trim();
     match body.chars().next()? {
         q @ ('"' | '\'') => body[1..].rsplit_once(q).map(|(b, _)| b.to_string()),
         _ => Some(body.to_string()),
     }
+}
+
+/// Which word of a shell's own is the script it is given: the one after `-c` or `-lc`, which may
+/// stand behind other switches, as in `bash --norc -euo pipefail -c "..."`.
+pub(crate) fn script_at(toks: &[&str]) -> Option<usize> {
+    if !matches!(program(toks.first()?), "bash" | "sh" | "zsh" | "dash") {
+        return None;
+    }
+    let mut at = 1;
+    loop {
+        let t = toks.get(at)?.strip_prefix('-')?;
+        if t.ends_with('c') && !t.starts_with('-') {
+            return Some(at + 1);
+        }
+        at += 1 + usize::from(t.ends_with('o'));
+    }
+}
+
+/// What `toks` runs, whatever it is wrapped in and wherever the program lies: `nice -n 5
+/// .venv/bin/python3.12 -B -m pytest` is `python3 -m pytest`.
+pub(crate) fn unwrapped<'a>(toks: &[&'a str]) -> Vec<&'a str> {
+    let mut named = command_in(toks).to_vec();
+    if let Some(first) = named.first_mut() {
+        *first = program(first);
+    }
+    without_interpreter_flags(named)
 }
 
 /// A Python interpreter's own switches, which come before `-m`: `python -B -m pytest`.
@@ -474,12 +487,7 @@ pub(crate) fn test_run_in(cmd: &str) -> Option<(&'static str, String)> {
         };
         // `.venv/bin/python -m pytest` is how most real pytest runs here were written, and
         // the grader's matcher knows only a bare `python`: match it by the program's name.
-        let named: Vec<&str> = toks
-            .iter()
-            .enumerate()
-            .map(|(i, t)| if i == 0 { program(t) } else { t })
-            .collect();
-        let named = without_interpreter_flags(named);
+        let named = unwrapped(toks);
         if let Some(label) = label(toks).or_else(|| label(&named)) {
             let plain: Vec<&str> = toks
                 .iter()

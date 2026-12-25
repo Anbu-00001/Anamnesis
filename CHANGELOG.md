@@ -41,6 +41,12 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   not load. Those runs stay open.
 - **A program that could not be started was graded FALSE.** Exit 126 and 127, from a shell, `env`,
   `nice` or npm, now leave the claim open, unless a test had failed before that.
+- **A run behind a wrapper was graded by its exit status alone.** `ana run <id> -- nice cargo test
+  nosuch` was graded TRUE where `cargo test nosuch` was left open because no test ran, and the
+  same went for `env A=1`, `timeout 600`, `uv run`, `sh -c "cargo test nosuch"` and
+  `.venv/bin/python -m pytest`. `ana run` now looks past those to the runner, and holds the run to
+  the runner's own rules. `ana add --check` reads the same way, and so refuses `timeout 5m true`
+  and `env -u CI true`, whose programs it took to be `5m` and `CI`.
 - The two reports read that outcome. `crossover_report.py` and `audit_report.py` take a run's
   end from `graded`, else from `seen`, and leave out an `ana run` of something that is no known
   test runner, since run bare it leaves no line. The first opens with how many runs the log can

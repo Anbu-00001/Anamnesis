@@ -539,6 +539,12 @@ fn a_check_that_cannot_fail_is_refused() {
         "ls",
         "nice -n 5 true",
         "timeout 30 true",
+        // and from the second, which read `5m`, `KILL` and `CI` as the program
+        "timeout 5m true",
+        "timeout -s KILL 30 true",
+        "env -u CI true",
+        "bash -lc true",
+        "nice",
         "env",
         "sleep 1",
     ] {
