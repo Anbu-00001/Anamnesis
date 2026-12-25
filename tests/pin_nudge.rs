@@ -41,9 +41,10 @@ fn payload(session: &str, command: &str) -> String {
 
 fn hook(s: &Setup, event: &str, stdin: &str, nudge: bool) -> String {
     let mut cmd = Command::new(ANA);
-    // A test must not inherit the Claude Code session of whoever runs it.
+    // A test must not inherit the Claude Code session of whoever runs it, nor their settings.
     cmd.env_remove("CLAUDE_CODE_SESSION_ID")
-        .env_remove("AI_AGENT");
+        .env_remove("AI_AGENT")
+        .env_remove("ANAMNESIS_AUDIT_RATE");
     cmd.args(["hook", event])
         .env("ANAMNESIS_AGENT_DATA", &s.ledger)
         .env("HOME", &s.dir)

@@ -15,6 +15,8 @@
 # lowering it is a deliberate act that shows up in review.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# What the caller's shell sets for its own `ana` is no part of the tests.
+unset "${!ANAMNESIS_@}"
 
 MIN=317
 # The rest need a Unix shell or Unix permissions (`#[cfg(unix)]`), and are not built on Windows.

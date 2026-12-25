@@ -746,9 +746,10 @@ fn mcp(ledger: &Path, requests: &[&str], env: &[(&str, &str)]) -> Vec<serde_json
     use std::process::Stdio;
 
     let mut cmd = Command::new(ANA);
-    // A test must not inherit the Claude Code session of whoever runs it.
+    // A test must not inherit the Claude Code session of whoever runs it, nor their settings.
     cmd.env_remove("CLAUDE_CODE_SESSION_ID")
-        .env_remove("AI_AGENT");
+        .env_remove("AI_AGENT")
+        .env_remove("ANAMNESIS_WHO");
     cmd.arg("--data").arg(ledger).arg("mcp");
     for (k, v) in env {
         cmd.env(k, v);
