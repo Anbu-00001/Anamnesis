@@ -589,6 +589,85 @@ fn a_background_run_is_not_graded() {
     let _ = fs::remove_dir_all(&s.dir);
 }
 
+/// Nobody asked for these. Claude Code moves a command to the background when it outlasts its time
+/// limit, and when a message arrives for the agent meanwhile, and the call returns as a success with
+/// what was printed so far. The fields are those that versions 2.1.234 to 2.1.358 recorded for 98
+/// such commands, 50 of them test runs; the output is a toy crate's, whose second test file was
+/// still running and then failed.
+#[test]
+fn a_run_moved_to_the_background_is_not_graded() {
+    let so_far = "running 1 test\ntest adds ... ok\n\ntest result: ok. 1 passed; 0 failed; \
+                  0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 1 test";
+    let failed = "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out";
+    let told = "[abc123] resolved TRUE.  you said 80%  →  Brier 0.040 on this one";
+    let hint = "Session cwd remains /work/project; directory changes made by the backgrounded \
+                command do not apply to subsequent commands.";
+    for (i, (how, command, out, seen)) in [
+        (
+            "timedOutAfterMs",
+            "cargo test",
+            so_far,
+            ["unknown", "partial"],
+        ),
+        (
+            "backgroundedToDeliverMessage",
+            "cargo test",
+            so_far,
+            ["unknown", "partial"],
+        ),
+        // A test that has failed has failed.
+        ("timedOutAfterMs", "cargo test", failed, ["fail", "runner"]),
+        (
+            "timedOutAfterMs",
+            "ana run abc123 -- cargo test",
+            so_far,
+            ["unknown", "partial"],
+        ),
+        // This run was over, and what came behind it was not.
+        (
+            "timedOutAfterMs",
+            "ana run abc123 -- cargo test | tail -1; ./deploy",
+            told,
+            ["pass", "ana"],
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let s = setup(&format!("moved{i}"));
+        let mut v: serde_json::Value = serde_json::from_str(&fixture("pass_cargo_test")).unwrap();
+        v["tool_input"]["command"] = command.into();
+        let response = &mut v["tool_response"];
+        response["stdout"] = out.into();
+        response["backgroundTaskId"] = "b0000fix1".into();
+        response["backgroundOutputPath"] = "/tmp/tasks/b0000fix1.output".into();
+        response["backgroundCwdHint"] = hint.into();
+        response[how] = if how == "timedOutAfterMs" {
+            6000.into()
+        } else {
+            true.into()
+        };
+        hook(&s, "post-tool", &v.to_string());
+        assert!(
+            resolution(&s).is_none(),
+            "{how}: graded before it had ended"
+        );
+        let log = fs::read_to_string(s.dir.join("outcomes.jsonl")).unwrap();
+        let line: serde_json::Value = serde_json::from_str(log.trim()).unwrap();
+        assert_eq!(line["graded"], "background", "{how} {command}");
+        assert!(line["exit"].is_null(), "{how}: {line}");
+        assert_eq!([&line["seen"], &line["seen_by"]], seen, "{how} {command}");
+        let _ = fs::remove_dir_all(&s.dir);
+    }
+    // An empty field is no background task.
+    let s = setup("not_moved");
+    let mut v: serde_json::Value = serde_json::from_str(&fixture("pass_cargo_test")).unwrap();
+    v["tool_response"]["backgroundTaskId"] = serde_json::Value::Null;
+    hook(&s, "post-tool", &v.to_string());
+    assert!(resolution(&s).is_some());
+    let _ = fs::remove_dir_all(&s.dir);
+}
+
 /// A quoted flag reaches the runner unquoted, and an environment variable can change what
 /// the runner does: `cargo test '--no-run'` and `PYTEST_ADDOPTS=--co pytest` both exit 0
 /// without running a test.

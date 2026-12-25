@@ -67,6 +67,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **The hook settled a claim with another project's tests.** `cd ../other && cargo test`, `cargo
   test --manifest-path ../other/Cargo.toml` and `pytest /tmp/try/test_x.py` answered a claim on
   the project the session is in. They now settle nothing.
+- **A run moved to the background was graded by what it had printed so far.** Claude Code does
+  that when a command outlasts its time limit, or a message arrives for the agent, and the call
+  returns as a success. Such a run is logged as `background`, as one sent there by hand was, and
+  a pass it had printed by then is logged as `unknown`.
 - Test runs by `node --import tsx --test`, or with any other switch before `--test`, left no line
   in the outcome log, and the reminder to pin a run did not see them. Neither did mocha's. The
   log's `repo` was empty after `cd ..`, and named the wrong one after `cd ~/other` and `cd $DIR`. The

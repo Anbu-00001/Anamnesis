@@ -1092,14 +1092,18 @@ enum Grade {
     NotATest,
 }
 
+/// Whether the call returned before its command had ended, as a success with what was printed so
+/// far. Claude Code sends a command to the background when it is told to, and moves one there when
+/// it outlasts its time limit or a message arrives for the agent. A suite that fails a minute
+/// later has already been "passed".
+fn in_background(input: &Value) -> bool {
+    let told = input.pointer("/tool_input/run_in_background");
+    let moved = input.pointer("/tool_response/backgroundTaskId");
+    told.and_then(Value::as_bool) == Some(true) || moved.is_some_and(|id| !id.is_null())
+}
+
 fn grade_of(event: Event, input: &Value, cmd: &str) -> Grade {
-    // Claude Code returns a background call at once, before anything has run: a suite
-    // that fails a minute later has already been "passed".
-    if input
-        .pointer("/tool_input/run_in_background")
-        .and_then(Value::as_bool)
-        == Some(true)
-    {
+    if in_background(input) {
         return Grade::NotATest;
     }
     let Some(runner) = test_run(cmd) else {
@@ -1364,10 +1368,7 @@ pub fn run(event: Event, ledger_path: &std::path::Path) -> Result<(), String> {
             // weakest link in a self-graded ledger; this removes it.
             let grade = grade_of(event, &input, cmd);
             {
-                let background = input
-                    .pointer("/tool_input/run_in_background")
-                    .and_then(Value::as_bool)
-                    == Some(true);
+                let background = in_background(&input);
                 let exit = match event {
                     _ if background => None,
                     Event::PostTool => Some(0),

@@ -131,8 +131,9 @@ What is graded, and what is deliberately not:
 - **Nothing that can change the shell's status or what runs.** A pipe, `||`, `;`, a
   background `&`, a subshell, a negation, a comment (`cd #x && cargo test` never runs
   cargo) and any quoting are refused, because Claude Code reports those as successes
-  whatever the test did, and a quoted flag reaches the runner unquoted. A call Claude Code
-  returned in the background has not finished and is not graded. An environment variable
+  whatever the test did, and a quoted flag reaches the runner unquoted. A command that
+  Claude Code left running in the background has not finished and is not graded, whether it
+  was sent there or was moved when it outlasted its time limit. An environment variable
   that is not on the short list (`PYTEST_ADDOPTS=--co`, `GOFLAGS=-run=…`) can turn a runner
   into a no-op, so it is refused too. When a test command is seen and refused, the hook
   says it could not grade it and that resolving it is then on your word. The cost is that

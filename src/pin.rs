@@ -735,7 +735,15 @@ pub(crate) fn log_outcome(
     // v3: how the run ended by its own closing line. `graded` cannot say for a piped run, whose
     // status is another command's, nor for `ana run`, which grades its own claim, and those are
     // nearly all runs.
-    let seen = crate::seen::read(cmd, &out);
+    let mut seen = crate::seen::read(cmd, &out);
+    // What a command had printed when it went to the background is not how it ended. A test that
+    // had failed by then did fail, and `ana run` had its answer if it gave one.
+    if graded == "background" && seen.outcome == "pass" && seen.by != "ana" {
+        seen = crate::seen::Seen {
+            outcome: "unknown",
+            by: "partial",
+        };
+    }
     let rec = json!({
         "v": 3,
         "claim": (via == "ana_run").then(|| ana_run_claim(cmd)).flatten(),
