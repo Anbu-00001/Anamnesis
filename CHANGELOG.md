@@ -14,8 +14,14 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   (now `v: 3`) also carry `seen`, which is `pass`, `fail` or `unknown` by the line the runner
   prints when it is done, and `seen_by`, what that rests on. It is read the same way for a bare
   run, a piped one and one through `ana run`, and it never settles a claim. The formats are
-  checked against 222 captured runs of cargo, pytest, unittest, node, npm, vitest, jest, mocha,
+  checked against 227 captured runs of cargo, pytest, unittest, node, npm, vitest, jest, mocha,
   go, make, ctest, dart, flutter and gradle (`src/seen.rs`, `tests/runner_output.rs`).
+- **A run held in a variable was logged without its runner, or not at all.** `C="pytest -q"; ana
+  run $ID -- $C` was an `ana run` of something unknown, which the trial leaves out, and so were
+  one in eight of the test runs through `ana run`. `C="env A=1 python -m pytest"` by itself
+  counted as a bare run, and `RUSTFLAGS="-D warnings" cargo test` as none. The hooks now fill in
+  the variables a command sets itself, and read past the switches in `bash -o pipefail -c "..."`.
+  The reminder to pin a run sees the same runs, so it can now stop a bare `$C`.
 - The two reports read that outcome. `crossover_report.py` and `audit_report.py` take a run's
   end from `graded`, else from `seen`, and leave out an `ana run` of something that is no known
   test runner, since run bare it leaves no line. The first opens with how many runs the log can

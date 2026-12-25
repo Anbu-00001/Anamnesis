@@ -93,7 +93,8 @@ not the same as knowing how sure to be (calibration).** The report shows both.
 - [src/pin.rs](src/pin.rs) — `ana hook pre-tool`: refuses the first bare test run of a
   session once, and writes `protocol.jsonl`. What counts as a run is decided here
   (`test_run_in`, `ana_run_in`), deliberately wider than the grader's `hook::test_run`: a
-  reminder can be generous, a grade cannot. **Never widen the grader to match.** Every shape it
+  reminder can be generous, a grade cannot. `parts` cuts the command as a shell would and fills
+  in the variables it sets itself. **Never widen the grader to match.** Every shape it
   recognises came from replaying real transcripts, and any new one must be replayed the same
   way, reading what is gained and what is lost, because a false `ana_run` flatters the
   compliance figure and a false refusal costs a turn. `origin_here` stamps claims with their
@@ -102,8 +103,9 @@ not the same as knowing how sure to be (calibration).** The report shows both.
   outcome log (`seen`, `seen_by`) and never for a grade. Agents pipe or chain nearly every run,
   so the exit status a grade needs is hidden, and before this the log could say how none of
   4,366 replayed runs had ended. Only a line that closes a run counts: `FAILED x::y` has no
-  counterpart when x passes, and a log that sees failures more easily than passes is biased. A
-  new format comes with a captured pass and a captured failure in
+  counterpart when x passes, and a log that sees failures more easily than passes is biased. For
+  the same reason one answer beside a second run whose end is hidden is `unknown`, a failure as
+  much as a pass. A new format comes with a captured pass and a captured failure in
   `tests/fixtures/runner_output.json`, never with a line written by hand.
 - [src/bet.rs](src/bet.rs) — the person's bets on the agent (`?70` typed as a whole prompt):
   blocked by the UserPromptSubmit hook so it never reaches the model, stored in `bets.json`

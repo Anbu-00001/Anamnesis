@@ -91,6 +91,8 @@ fn segments(cmd: &str) -> Vec<String> {
                 double = !double;
                 cur.push(c);
             }
+            // The end of a line after `;`, `&&` or nothing ends no segment of its own.
+            '\n' if !single && !double && cur.trim().is_empty() => {}
             '|' | ';' | '&' | '\n' if !single && !double => out.push(String::new()),
             _ => cur.push(c),
         }
@@ -168,6 +170,88 @@ fn flat(cmd: &str) -> String {
         .replace("1>&2", " ")
         .replace(">&2", " ")
         .replace("&>", " ")
+}
+
+/// The segments of `cmd` that run something, with the variables it sets itself filled in. In
+/// `C="pytest -q"; ana add … --check "$C"; ana run $ID -- $C` the first segment runs nothing and
+/// the last runs pytest: written this way, one `ana run` in fifteen was logged without its runner.
+/// A blank segment is left where `&&` or `||` stood.
+fn parts(cmd: &str) -> Vec<String> {
+    let mut vars: Vec<(String, String)> = Vec::new();
+    let mut out = Vec::new();
+    for seg in segments(&flat(cmd)) {
+        let seg = filled_in(&seg, &vars);
+        let open = seg.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '(' | '{'));
+        let mut rest = open.strip_prefix("export ").unwrap_or(open);
+        let mut set = Vec::new();
+        while let Some((name, value, after)) = set_first(rest) {
+            set.push((name.to_string(), value));
+            rest = after.trim_start();
+        }
+        if set.is_empty() {
+            out.push(seg);
+        } else if rest.is_empty() {
+            vars.extend(set);
+        } else {
+            out.push(rest.to_string()); // `X="a b" cargo test`: for that command only
+        }
+    }
+    out
+}
+
+/// The assignment `s` opens with: its name, its value without the quotes, and what follows.
+/// `None` if there is none, or if its value is itself a command (`ID=$(ana add …)`).
+fn set_first(s: &str) -> Option<(&str, String, &str)> {
+    let (name, rest) = assignment(s)?;
+    let mut value = String::new();
+    let (mut quote, mut end) = (None, rest.len());
+    let mut chars = rest.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            None if matches!(c, '"' | '\'') => quote = Some(c),
+            None if c.is_whitespace() => {
+                end = i;
+                break;
+            }
+            _ if c == '\\' && quote != Some('\'') => value.extend(chars.next().map(|(_, c)| c)),
+            _ => value.push(c),
+        }
+    }
+    let runs = value.contains("$(") || value.contains('`');
+    (!runs).then(|| (name, value, &rest[end..]))
+}
+
+/// `s` with `$NAME` and `${NAME}` replaced by the value last set for it. Others stay.
+fn filled_in(s: &str, vars: &[(String, String)]) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(at) = rest.find('$') {
+        let after = &rest[at + 1..];
+        let braced = after.strip_prefix('{');
+        let from = braced.unwrap_or(after);
+        let len = from
+            .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .unwrap_or(from.len());
+        let (name, tail) = from.split_at(len);
+        let tail = match braced {
+            None => Some(tail),
+            Some(_) => tail.strip_prefix('}'),
+        };
+        let value = vars.iter().rev().find(|(n, _)| n == name).map(|(_, v)| v);
+        out.push_str(&rest[..at]);
+        match (value, tail) {
+            (Some(value), Some(tail)) => {
+                out.push_str(value);
+                rest = tail;
+            }
+            _ => {
+                out.push('$');
+                rest = after;
+            }
+        }
+    }
+    out + rest
 }
 
 /// The word that ends a here-document opened on `line` (`<<EOF`, `<<-'PY'`), if one is.
@@ -251,10 +335,18 @@ fn shell_body(seg: &str) -> Option<String> {
     if !matches!(program(toks.first()?), "bash" | "sh" | "zsh") {
         return None;
     }
-    let flag = *toks.get(1)?;
-    if !matches!(flag, "-c" | "-lc" | "-ic") {
-        return None;
-    }
+    // `-c`, `-lc`, or after other switches: `bash -euo pipefail -c "..."`.
+    let mut at = 1;
+    let flag = loop {
+        let t = *toks.get(at)?;
+        if !t.starts_with('-') || t.starts_with("--") {
+            return None;
+        }
+        if t.ends_with('c') {
+            break t;
+        }
+        at += 1 + usize::from(t.ends_with('o'));
+    };
     let at = seg.find(&format!(" {flag} "))? + flag.len() + 2;
     let body = seg[at..].trim();
     match body.chars().next()? {
@@ -305,13 +397,13 @@ fn program(t: &str) -> &str {
 /// only at the start of the last `&&` part, as the first version did, left 382 of 471 real
 /// `ana run` calls out of the log, and the log is what the compliance figures are read from.
 fn ana_run_in(cmd: &str) -> Option<&'static str> {
-    segments(&flat(cmd)).iter().find_map(|seg| {
+    parts(cmd).iter().find_map(|seg| {
         if let Some(body) = shell_body(seg) {
             return ana_run_in(&body);
         }
         let all = words(seg);
         let toks = command_in(&all);
-        is_ana_run(&toks.join(" ")).then(|| {
+        runs_ana(toks).then(|| {
             toks.iter()
                 .position(|t| *t == "--")
                 .and_then(|i| test_run_in(&toks[i + 1..].join(" ")))
@@ -320,16 +412,23 @@ fn ana_run_in(cmd: &str) -> Option<&'static str> {
     })
 }
 
+/// Whether the words of a segment call `ana run`. What stands after `--` is the pinned command's:
+/// `ana run x -- bash -c "npm run lint && npm test"` is one call, whatever its quotes hold.
+fn runs_ana(toks: &[&str]) -> bool {
+    let own: Vec<&str> = toks.iter().copied().take_while(|t| *t != "--").collect();
+    is_ana_run(&own.join(" "))
+}
+
 /// The claim id `cmd` hands to `ana run`, when it is written out: `ana run ab12cd -- ...`.
 /// A shell variable (`ana run "$ID"`) or anything that is not a valid id gives `None`.
 fn ana_run_claim(cmd: &str) -> Option<String> {
-    segments(&flat(cmd)).iter().find_map(|seg| {
+    parts(cmd).iter().find_map(|seg| {
         if let Some(body) = shell_body(seg) {
             return ana_run_claim(&body);
         }
         let all = words(seg);
         let toks = command_in(&all);
-        if !is_ana_run(&toks.join(" ")) {
+        if !runs_ana(toks) {
             return None;
         }
         let at = toks.iter().position(|t| *t == "run")?;
@@ -352,7 +451,7 @@ fn ana_run_claim(cmd: &str) -> Option<String> {
 /// Redirections and everything after them are not part of what gets pinned: an agent that
 /// ran `cargo test 2>&1 | tail -60` is told to pin `cargo test`.
 pub(crate) fn test_run_in(cmd: &str) -> Option<(&'static str, String)> {
-    for seg in segments(&flat(cmd)) {
+    for seg in parts(cmd) {
         if let Some(body) = shell_body(&seg) {
             match test_run_in(&body) {
                 None => continue,
@@ -393,28 +492,50 @@ pub(crate) fn test_run_in(cmd: &str) -> Option<(&'static str, String)> {
     None
 }
 
-/// How many test runs the text of `cmd` makes, and whether it can make more than its text
-/// shows: a loop, a function, `xargs`. `cargo test; npm test` is two runs, and what they
-/// printed is two answers.
-pub(crate) fn runs_in(cmd: &str) -> (usize, bool) {
-    let (mut runs, mut more) = (0, false);
-    for seg in segments(&flat(cmd)) {
-        if let Some(body) = shell_body(&seg) {
-            let (n, m) = runs_in(&body);
-            runs += n;
-            more |= m;
+/// The test runs in the text of a command.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Runs {
+    /// `cargo test; npm test` is two runs, and what they printed is two answers.
+    pub all: usize,
+    /// Those that start whether or not an earlier one passed. `cargo test && npm test` is one.
+    pub sure: usize,
+    /// It can make more than its text shows: a loop, a function, `xargs`.
+    pub more: bool,
+}
+
+/// Count the test runs `cmd` makes.
+pub(crate) fn runs_in(cmd: &str) -> Runs {
+    let mut runs = Runs::default();
+    // Whether the segment before this one was a run, and whether `&&` came after it.
+    let (mut ran, mut and) = (false, false);
+    for seg in parts(cmd) {
+        if seg.trim().is_empty() {
+            and = true;
             continue;
         }
-        let mut toks = seg.split_whitespace();
-        let first = toks.next().unwrap_or("");
-        more |= matches!(first, "for" | "while" | "until" | "xargs" | "function")
-            || first.ends_with("()")
-            || first.ends_with("(){")
-            || toks.any(|t| t == "-exec" || t == "-execdir");
-        let all = words(&seg);
-        runs += usize::from(is_ana_run(&command_in(&all).join(" ")) || test_run_in(&seg).is_some());
+        let here = if let Some(body) = shell_body(&seg) {
+            runs_in(&body)
+        } else {
+            let mut toks = seg.split_whitespace();
+            let first = toks.next().unwrap_or("");
+            let more = matches!(first, "for" | "while" | "until" | "xargs" | "function")
+                || first.ends_with("()")
+                || first.ends_with("(){")
+                || toks.any(|t| t == "-exec" || t == "-execdir");
+            let all = words(&seg);
+            let run = runs_ana(command_in(&all)) || test_run_in(&seg).is_some();
+            Runs {
+                all: run.into(),
+                sure: run.into(),
+                more,
+            }
+        };
+        runs.all += here.all;
+        runs.sure += if ran && and { 0 } else { here.sure };
+        runs.more |= here.more;
+        (ran, and) = (here.all > 0, false);
     }
-    (runs, more)
+    runs
 }
 
 /// The most recent pinned, unsettled claim, if it was logged recently enough to be for
@@ -1124,7 +1245,96 @@ mod tests {
             ("ana add \"waits for it\" --prob 0.8; pytest", 1, false),
             ("python3 -c 'for x in y: print(x)'; pytest", 1, false),
         ] {
-            assert_eq!(runs_in(cmd), (runs, more), "{cmd}");
+            let found = runs_in(cmd);
+            assert_eq!((found.all, found.more), (runs, more), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn a_run_that_waits_for_another_to_pass_is_told_apart() {
+        for (cmd, all, sure) in [
+            ("cargo test && npm test", 2, 1),
+            ("cargo test &&\n  npm test", 2, 1),
+            ("cargo test && npm test && pytest", 3, 1),
+            ("cargo test; npm test", 2, 2),
+            ("cargo test;\nnpm test", 2, 2),
+            ("cargo test\n\nnpm test", 2, 2),
+            // `tail` is what `&&` looks at here, and it does not fail.
+            ("cargo test | tail -3 && npm test", 2, 2),
+            ("cd app && cargo test", 1, 1),
+        ] {
+            let found = runs_in(cmd);
+            assert_eq!((found.all, found.sure), (all, sure), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn a_variable_set_in_the_same_command_is_read_as_its_value() {
+        const PINNED: &str = "C=\".venv/bin/python -m pytest -q --ignore=tests/a.py\"; \
+             id=$(ana add \"passes\" --prob 0.9 --check \"$C\" | grep -o '[0-9a-f]*'); \
+             ana run $id -- $C 2>&1 | tail -3";
+        assert_eq!(ana_run_in(PINNED), Some("pytest"));
+        assert_eq!(runs_in(PINNED).all, 1);
+        for (cmd, label, plain) in [
+            ("T='npm test'\n$T", "node", "npm test"),
+            (
+                "PY=.venv/bin/python; ${PY} -m pytest -q | tail -1",
+                "pytest",
+                ".venv/bin/python -m pytest -q",
+            ),
+            (
+                "export CMD=\"cd a && cargo test\"; bash -c \"$CMD\"",
+                "cargo",
+                "cargo test",
+            ),
+            // A value with a space in it, set for this one command.
+            (
+                "RUSTFLAGS=\"-D warnings\" cargo test --lib",
+                "cargo",
+                "cargo test --lib",
+            ),
+            // Between single quotes a backslash is only a backslash.
+            ("SEP='\\' cargo test", "cargo", "cargo test"),
+            // The value is the run itself.
+            ("r=$(cargo test)", "cargo", "cargo test"),
+        ] {
+            assert_eq!(found(cmd), Some((label, plain.to_string())), "{cmd}");
+        }
+        for cmd in [
+            // Naming a run is not making one.
+            "C=\"env A=1 python3 -m pytest -q\"; ana add \"passes\" --prob 0.9 --check \"$C\"",
+            "C='cargo test'; echo \"$C\"",
+            // Set by a command, or nowhere: not known here.
+            "C=$(cat cmd.txt); $C",
+            "$C -q",
+        ] {
+            assert_eq!(found(cmd), None, "{cmd}");
+        }
+        assert_eq!(ana_run_in("ana run $id -- $C"), Some("other"));
+        let chained = "C=\"npm run lint && npm test\"; ana run $id -- bash -c \"$C\" | tail -1";
+        assert_eq!(ana_run_in(chained), Some("node"));
+        assert_eq!(runs_in(chained).all, 1);
+        let strict = "ana run ab12cd -- bash -euo pipefail -c 'cargo test 2>&1 | tail -3'";
+        assert_eq!(ana_run_in(strict), Some("cargo"));
+        assert_eq!(ana_run_in("ana run ab12cd -- bash -o -c x"), Some("other"));
+    }
+
+    #[test]
+    fn a_name_is_replaced_only_where_the_shell_would() {
+        let vars = [
+            ("C".to_string(), "one".to_string()),
+            ("C".to_string(), "two".to_string()),
+        ];
+        for (from, to) in [
+            ("$C ${C} \"$C\"", "two two \"two\""),
+            (
+                "$CMD ${CMD} ${C:-x} $1 $ $(C)",
+                "$CMD ${CMD} ${C:-x} $1 $ $(C)",
+            ),
+            ("no variable", "no variable"),
+            ("${C", "${C"),
+        ] {
+            assert_eq!(filled_in(from, &vars), to, "{from}");
         }
     }
 

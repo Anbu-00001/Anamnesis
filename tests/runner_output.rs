@@ -134,6 +134,117 @@ fn cutting_the_output_short_never_turns_a_pass_into_a_failure_or_back() {
     }
 }
 
+/// A filter as it is typed, and whether it lets a line through.
+type View = (&'static str, fn(&str) -> bool);
+
+/// What agents put behind a test run to read less of it. The patterns are the ones real
+/// transcripts show most.
+const VIEWS: [View; 13] = [
+    ("grep -E '^# (pass|fail)'", |l| {
+        l.starts_with("# pass ") || l.starts_with("# fail ")
+    }),
+    ("grep -E '^# (tests|pass|fail)'", |l| {
+        ["# tests ", "# pass ", "# fail "]
+            .iter()
+            .any(|p| l.starts_with(p))
+    }),
+    ("grep -E '^# (pass|fail)|^not ok'", |l| {
+        ["# pass ", "# fail ", "not ok"]
+            .iter()
+            .any(|p| l.starts_with(p))
+    }),
+    ("grep -E 'ℹ (tests|pass|fail)|✖'", |l| {
+        ["ℹ tests ", "ℹ pass ", "ℹ fail ", "✖"]
+            .iter()
+            .any(|p| l.contains(p))
+    }),
+    ("grep 'test result'", |l| l.contains("test result")),
+    ("grep -E 'test result|FAILED|panicked'", |l| {
+        ["test result", "FAILED", "panicked"]
+            .iter()
+            .any(|p| l.contains(p))
+    }),
+    ("grep -E 'passed|failed'", |l| {
+        l.contains("passed") || l.contains("failed")
+    }),
+    ("grep -iE 'pass|fail|error'", |l| {
+        let l = l.to_lowercase();
+        ["pass", "fail", "error"].iter().any(|p| l.contains(p))
+    }),
+    ("grep -E '^(FAIL|ERROR):|^Ran|^OK|^FAILED'", |l| {
+        ["FAIL:", "ERROR:", "Ran", "OK", "FAILED"]
+            .iter()
+            .any(|p| l.starts_with(p))
+    }),
+    ("grep -E '^(ok|FAIL|---)'", |l| {
+        ["ok", "FAIL", "---"].iter().any(|p| l.starts_with(p))
+    }),
+    ("grep Tests", |l| l.contains("Tests")),
+    ("grep -E 'passing|failing'", |l| {
+        l.contains("passing") || l.contains("failing")
+    }),
+    ("grep BUILD", |l| l.contains("BUILD")),
+];
+
+/// Runs in which nothing was tested, and whose totals look like those of one small test once a
+/// filter has taken away the line that says so.
+const LOOKS_LIKE_A_RUN: [&str; 8] = [
+    // node counts a file without tests as one that passed, and names the file above.
+    "node-file-without-tests",
+    "node-name-pattern-matches-nothing",
+    "npm-test-name-zzz-pass",
+    "npm-test-name-zzz-fail",
+    // `BUILD SUCCESSFUL` without `> Task :test NO-SOURCE`, and the like.
+    "gradle-dry-run",
+    "gradle-no-test-sources",
+    "gradle-tests-zzz",
+    "ctest-no-tests-error",
+];
+
+/// Failures whose one line of bad news the filter leaves out.
+const FILTER_HIDES: [(&str, &str); 2] = [
+    // `# cancelled 1`, under `# fail 0`.
+    (
+        "node-one-cancelled-beside-passes",
+        "grep -E '^# (pass|fail)'",
+    ),
+    // `Errors  1 error`, under `Test Files  1 passed (1)`.
+    ("vitest-error-outside-a-test", "grep -E 'passed|failed'"),
+];
+
+/// A filter may hide the answer. Where one turns it round, it is named above.
+#[test]
+fn no_common_filter_turns_a_reading_round() {
+    let mut wrong = Vec::new();
+    for r in captured() {
+        if MISREAD.contains(&r.name.as_str()) || r.cmd.contains('|') {
+            continue;
+        }
+        let looks = LOOKS_LIKE_A_RUN.contains(&r.name.as_str());
+        let mut fooled = false;
+        for (filter, shows) in VIEWS {
+            let left: Vec<&str> = r.out.lines().filter(|l| shows(l)).collect();
+            let cmd = format!("{} 2>&1 | {filter}", r.cmd);
+            let said = outcome(&cmd, &left.join("\n"));
+            let turned = said != "unknown" && said != r.ended;
+            fooled |= turned;
+            if !looks && turned != FILTER_HIDES.contains(&(r.name.as_str(), filter)) {
+                wrong.push(format!(
+                    "{} ended {}, `{filter}` reads {said}: {left:?}",
+                    r.name, r.ended
+                ));
+            }
+        }
+        if looks && !fooled {
+            wrong.push(format!(
+                "{} is read right now: take it off the list",
+                r.name
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// A view that shows a failure has to show a pass as well, or a log of such views would
 /// count more failures than there were. Both halves of each pair went through a real pipe.
 #[test]
@@ -163,6 +274,44 @@ fn a_short_view_shows_both_results_of_a_runner_or_neither() {
             said(pass),
             said(fail)
         );
+    }
+}
+
+/// vitest adds a line for an error outside any test, and none after a clean pass. Where the line
+/// for the files is out of sight, that one alone is no answer.
+#[test]
+fn an_extra_line_that_only_a_failure_has_is_not_read_by_itself() {
+    let below = |name: &str| {
+        let r = run_named(name);
+        let (_, rest) = r.out.split_once("      Tests  ").unwrap();
+        outcome("npx vitest run | tail -5", &format!("      Tests  {rest}"))
+    };
+    assert_eq!(below("vitest-pass"), "unknown");
+    assert_eq!(below("vitest-error-outside-a-test"), "unknown");
+}
+
+/// node's `tests 3`, `pass 2`, `fail 0` leave one test unspoken for. It was skipped, or it was
+/// cancelled and the run failed, and only the lines below say which.
+#[test]
+fn node_totals_that_do_not_add_up_are_no_pass() {
+    let partial = ("unknown", "partial");
+    let pass = ("pass", "runner");
+    for (left, want) in [
+        ("# tests 3\n# pass 3\n# fail 0", pass),
+        ("# tests 3\n# pass 2\n# fail 0", partial),
+        ("# tests 3\n# pass 2\n# fail 0\n# skipped 1", pass),
+        ("# tests 3\n# pass 2\n# fail 0\n# cancelled 0", pass),
+        ("ℹ tests 3\nℹ pass 1\nℹ fail 0\nℹ todo 1", partial),
+        // Without the first line there is nothing to add up.
+        ("# pass 2\n# fail 0", pass),
+        // The first of two runs is short of one, whatever the second says.
+        (
+            "# tests 3\n# pass 2\n# fail 0\n# tests 5\n# pass 5\n# fail 0",
+            partial,
+        ),
+    ] {
+        let said = read("for f in a b; do node --test $f | grep '^#'; done", left);
+        assert_eq!((said.outcome, said.by), want, "{left}");
     }
 }
 
@@ -278,7 +427,21 @@ fn several_runs_in_one_command_need_one_answer_between_them() {
             "unknown",
             "partial",
         ),
-        ("pytest a; pytest b | head -2", FAIL.to_string(), "fail", "runner"),
+        // Or it may have passed, so one failure is no answer for both either.
+        (
+            "pytest a; pytest b | head -2",
+            FAIL.to_string(),
+            "unknown",
+            "partial",
+        ),
+        // Unless the second waits for the first to pass: it never ran.
+        ("pytest a && pytest b", FAIL.to_string(), "fail", "runner"),
+        (
+            "pytest a && pytest b | head -2",
+            PASS.to_string(),
+            "unknown",
+            "partial",
+        ),
         // A loop runs as often as it likes.
         (
             "for f in a b; do pytest $f; done",
@@ -333,8 +496,21 @@ fn a_failed_test_named_beside_a_pass_withholds_the_pass() {
             "9 passed in 0.72s",
             "FAILED test_a.py::test_b - assert 1",
         ),
+        // `grep -E '^# (pass|fail)|^not ok'` leaves out `# cancelled 1`.
+        ("npm test", "# pass 9\n# fail 0", "not ok 4 - slow.test.js"),
     ] {
         assert_eq!(outcome(cmd, pass), "pass", "`{cmd}` printed {pass:?}");
+        // What `ana run` says rests on the exit status, which a printed name does not change.
+        let told =
+            format!("{name}\n[ab12cd] resolved TRUE.  you said 90%  →  Brier 0.010 on this one");
+        assert_eq!(
+            read(&format!("ana run ab12cd -- {cmd}"), &told),
+            Seen {
+                outcome: "pass",
+                by: "ana"
+            },
+            "`{cmd}` printed {told:?}"
+        );
         let cut = format!("{pass}\n{name}");
         assert_eq!(
             read(cmd, &cut),

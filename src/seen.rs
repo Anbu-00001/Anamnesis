@@ -30,8 +30,8 @@ pub struct Seen {
     /// For a pass or a fail: `runner`, its own closing line, or `ana`, when only what `ana run`
     /// prints about the grade was visible. For an unknown: `none`, no closing line; `empty`,
     /// the runner says it tested nothing; `mixed`, several runs that ended differently; or
-    /// `partial`, a pass beside something whose end was not shown: another run, or a test that
-    /// failed.
+    /// `partial`, an answer beside something that may contradict it: another run whose end is
+    /// not shown, or under a pass a failed test, or tests that no total accounts for.
     pub by: &'static str,
 }
 
@@ -54,8 +54,10 @@ pub fn read(cmd: &str, out: &str) -> Seen {
     for line in out.split(['\n', '\r']) {
         r.line(&plain(line));
     }
+    r.add_up();
     let seen = |outcome, by| Seen { outcome, by };
-    let (runs, more) = pin::runs_in(cmd);
+    let runs = pin::runs_in(cmd);
+    let several = runs.all > 1 || runs.more;
     // `cargo test | tail -3` over a passing suite leaves only the doc tests' `0 passed`, and
     // over a failing one its failure. Cargo gets to the doc tests only if all else passed.
     if r.cargo_empty && cmd.contains("tail") && r.runner.iter().all(|m| *m == Mark::Empty) {
@@ -69,16 +71,18 @@ pub fn read(cmd: &str, out: &str) -> Seen {
     // status, and that report stands in where the runner's lines were cut off.
     let (marks, by) = if r.runner.is_empty() {
         (r.ana.clone(), "ana")
-    } else if runs > 1 || more {
+    } else if several {
         ([r.runner.as_slice(), r.ana.as_slice()].concat(), "runner")
     } else {
         (r.runner.clone(), "runner")
     };
     match (marks.contains(&Mark::Fail), marks.contains(&Mark::Pass)) {
-        (true, true) if runs > 1 || more => seen("unknown", "mixed"),
+        (true, true) if several => seen("unknown", "mixed"),
+        // Behind `&&` the next run never starts, so its missing end says nothing.
+        (true, false) if marks.len() < runs.sure => seen("unknown", "partial"),
         (true, _) => seen("fail", by),
-        (false, true) if marks.len() < runs => seen("unknown", "partial"),
-        (false, true) if by == "runner" && r.named => seen("unknown", "partial"),
+        (false, true) if marks.len() < runs.all => seen("unknown", "partial"),
+        (false, true) if by == "runner" && (r.named || r.missing) => seen("unknown", "partial"),
         (false, true) => seen("pass", by),
         // Cargo prints this in place of a result line when the tests do not build.
         (false, false) if r.unbuilt => seen("fail", "runner"),
@@ -124,6 +128,10 @@ struct Reader {
     nested: bool,
     /// node's `pass N` came to nothing but such files, so its `fail 0` is no pass.
     none_passed: bool,
+    /// How many of node's `tests N` its other totals have not accounted for yet, and whether a
+    /// run ended with some left ([`Reader::add_up`]).
+    left: Option<u64>,
+    missing: bool,
     /// Gradle's test tasks: whether one ran, and whether one had nothing to run.
     task_ran: bool,
     task_empty: bool,
@@ -188,6 +196,12 @@ impl Reader {
             self.runner.push(Mark::Fail);
             return true;
         }
+        // vitest's line for an error thrown outside any test, which fails a run whose files all
+        // passed. After a pass there is no such line, so without the files' own it is not read.
+        if l.strip_prefix("Errors ").and_then(counted).is_some() && !self.runner.is_empty() {
+            self.runner.push(Mark::Fail);
+            return true;
+        }
         let one_line = [pytest, jest, vitest, dart, ctest];
         if let Some(m) = one_line.iter().find_map(|read| read(l)) {
             self.runner.push(m);
@@ -233,8 +247,9 @@ impl Reader {
 
     /// `node --test`'s totals, `# pass 3` in TAP and `ℹ pass 3` in the spec reporter, one word
     /// a line: tests, suites, pass, fail, cancelled, skipped, todo. A test that timed out is
-    /// counted as cancelled and not as failed, and the process still exits 1. A file in which
-    /// no test ran, for want of one or because none matched a filter, is itself a passing test.
+    /// counted as cancelled and not as failed, and the process still exits 1, so `tests 3`,
+    /// `pass 2`, `fail 0` without a word on the third is not yet a pass. A file in which no test
+    /// ran, for want of one or because none matched a filter, is itself a passing test.
     fn node(&mut self, l: &str) -> bool {
         let Some((word, n)) = l
             .strip_prefix("# ")
@@ -245,21 +260,36 @@ impl Reader {
             return false;
         };
         match word {
-            "tests" => self.none_passed = n == 0,
+            "tests" => {
+                self.add_up();
+                self.left = Some(n);
+                self.none_passed = n == 0;
+            }
             "pass" => self.none_passed = n <= std::mem::take(&mut self.files),
             "fail" => self.runner.push(match n {
                 0 if self.none_passed => Mark::Empty,
                 0 => Mark::Pass,
                 _ => Mark::Fail,
             }),
-            "cancelled" if n > 0 => {
-                self.runner.pop();
-                self.runner.push(Mark::Fail);
+            "cancelled" => {
+                self.left = None; // what is left now was skipped or is a todo
+                if n > 0 {
+                    self.runner.pop();
+                    self.runner.push(Mark::Fail);
+                }
             }
-            "suites" | "cancelled" | "skipped" | "todo" => {}
+            "suites" | "skipped" | "todo" => {}
             _ => return false,
         }
+        if matches!(word, "pass" | "fail" | "skipped" | "todo") {
+            self.left = self.left.map(|left| left.saturating_sub(n));
+        }
         true
+    }
+
+    /// The end of one run's totals, where nothing may be left over.
+    fn add_up(&mut self) {
+        self.missing |= self.left.take().is_some_and(|left| left > 0);
     }
 
     /// `3 passing (5ms)`, then `1 failing` on a line of its own only if one did.
@@ -428,32 +458,20 @@ fn go(l: &str) -> Option<Mark> {
     }
 }
 
-/// `Tests:       1 failed, 2 passed, 3 total` and, for a file that does not load, `Test
-/// Suites: 1 failed, 1 total`.
+/// `Test Suites: 1 failed, 1 passed, 2 total`, one suite a file. The line below it, `Tests: 2
+/// passed, 2 total`, says nothing about a file that did not load, so it is not read by itself.
 fn jest(l: &str) -> Option<Mark> {
-    let rest = l
-        .strip_prefix("Tests:")
-        .or_else(|| l.strip_prefix("Test Suites:"))?
-        .trim();
+    let rest = l.strip_prefix("Test Suites:")?.trim();
     match rest.strip_suffix(" total")?.rsplit_once(", ") {
         Some((parts, _)) => tally(parts.split(", ")),
         None => Some(Mark::Empty),
     }
 }
 
-/// `Tests  1 failed | 2 passed (3)`, `Test Files  1 failed (1)`, `Tests  no tests`, and
-/// `Errors  1 error` for one thrown outside any test, which fails a run whose tests passed.
+/// `Test Files  1 failed | 1 passed (2)`. As with jest, `Tests  2 passed (2)` below it is silent
+/// on a file that did not load.
 fn vitest(l: &str) -> Option<Mark> {
-    if let Some(rest) = l.strip_prefix("Errors ") {
-        return tally(std::iter::once(rest));
-    }
-    let rest = l
-        .strip_prefix("Test Files ")
-        .or_else(|| l.strip_prefix("Tests "))?
-        .trim();
-    if rest == "no tests" {
-        return Some(Mark::Empty);
-    }
+    let rest = l.strip_prefix("Test Files ")?.trim();
     let (parts, total) = rest.strip_suffix(')')?.rsplit_once(" (")?;
     total.parse::<u64>().ok()?;
     tally(parts.split(" | "))
@@ -509,15 +527,23 @@ fn stopped(l: &str) -> bool {
             .is_some_and(|(_, code)| code.trim().parse::<u64>().is_ok())
 }
 
-/// A failed test by name, as cargo, go, unittest and pytest print it. That is no answer by
+/// A failed test by name, as cargo, go, unittest, pytest and node print it. That is no answer by
 /// itself. Beside a pass it says a closing line is missing: `cargo test | grep -E 'result|FAILED'
-/// | head -5` can end after the test binaries that passed.
+/// | head -5` can end after the test binaries that passed, and `grep -E '^# (pass|fail)|^not ok'`
+/// leaves out node's `# cancelled 1`.
 fn names_a_failure(l: &str) -> bool {
     l.starts_with("test ") && l.ends_with(" ... FAILED")
         || l.starts_with("FAILED ") && l.contains("::")
-        || ["--- FAIL: ", "FAIL: test", "ERROR: test"]
-            .iter()
-            .any(|p| l.starts_with(p))
+        || l.starts_with("not ok ") && !l.contains(" # TODO")
+        || l == "✖ failing tests:"
+        || [
+            "--- FAIL: ",
+            "FAIL: test",
+            "ERROR: test",
+            "failureType: 'testTimeoutFailure'",
+        ]
+        .iter()
+        .any(|p| l.starts_with(p))
 }
 
 /// `ok 1 - a.test.js` in TAP, `✔ a.test.js (53.1ms)` in the spec reporter: node's name for a

@@ -878,8 +878,8 @@ fn the_outcome_line_says_how_a_run_ended_whichever_way_it_was_typed() {
         let (told, status) = ana(&["run", &id, "--", "pytest", "-q"]);
         assert_eq!(status, code, "{told}");
         finished(&s, &through, status, &told);
-        // Only what `ana run` itself says is left of it. Its two lines are one answer, so a
-        // second run whose end is out of sight still has none.
+        // Only what `ana run` itself says is left of it. Its two lines are one answer, so beside
+        // a second run whose end is out of sight there is no answer for both.
         finished(
             &s,
             &format!("{through} 2>&1 | tail -1"),
@@ -892,10 +892,6 @@ fn the_outcome_line_says_how_a_run_ended_whichever_way_it_was_typed() {
             0,
             &last_lines(&told, 2),
         );
-        let of_two = match word {
-            "pass" => ["unknown", "partial"],
-            _ => ["fail", "ana"],
-        };
 
         let log = fs::read_to_string(s.dir.join("outcomes.jsonl")).unwrap();
         let lines: Vec<[String; 4]> = log
@@ -913,7 +909,7 @@ fn the_outcome_line_says_how_a_run_ended_whichever_way_it_was_typed() {
                 ["bare", word, word, "runner"],
                 ["ana_run", "not_graded", word, "runner"],
                 ["ana_run", "not_graded", word, "ana"],
-                ["ana_run", "not_graded", of_two[0], of_two[1]],
+                ["ana_run", "not_graded", "unknown", "partial"],
             ],
             "{run}"
         );
@@ -941,8 +937,8 @@ fn enrol(s: &Setup, on_first: bool) {
 
 /// The weekly trial's report finds its outcome in the lines the hooks write. Its own
 /// self-test wrote `"graded": "fail"` for itself and passed for as long as no real line said
-/// so. Linux only: it needs `python3`.
-#[cfg(target_os = "linux")]
+/// so. Not on Windows, where Python need not be called `python3`.
+#[cfg(unix)]
 #[test]
 fn the_trial_report_finds_its_outcome_in_the_lines_the_hooks_write() {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("validation/crossover_report.py");
