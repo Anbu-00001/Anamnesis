@@ -16,10 +16,20 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-MIN=308
+MIN=309
+# The rest need a Unix shell or Unix permissions (`#[cfg(unix)]`), and are not built on Windows.
+MIN_WINDOWS=284
+case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) MIN=$MIN_WINDOWS ;; esac
 
-out="$(cargo test --all --no-fail-fast 2>&1)"
+# `|| status=$?` keeps `set -e` from ending this here when the suite is red, without a word of
+# what cargo had said.
+status=0
+out="$(cargo test --all --no-fail-fast 2>&1)" || status=$?
 echo "$out"
+if [ "$status" -ne 0 ]; then
+  echo "check-test-count: the suite is red (cargo exited $status)" >&2
+  exit "$status"
+fi
 
 lines="$(grep -c '^test result:' <<<"$out" || true)"
 if [ "$lines" -eq 0 ]; then

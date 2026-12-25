@@ -1767,6 +1767,47 @@ fn every_hook_names_the_engine_version_that_wrote_it() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// `scripts/check-test-count.sh` guards this suite, and said nothing at all when it was red: its
+/// `set -e` ended it before it could print what cargo had said. CI showed an exit code.
+#[cfg(unix)]
+#[test]
+fn the_test_count_check_shows_a_red_suite() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = workdir("count");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/check-test-count.sh");
+    let checked = |out: &str, code: i32| {
+        let cargo = dir.join("cargo");
+        fs::write(&cargo, format!("#!/bin/sh\necho '{out}'\nexit {code}\n")).unwrap();
+        fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).unwrap();
+        let ran = Command::new("bash")
+            .arg(&script)
+            .env("PATH", format!("{}:/usr/bin:/bin", dir.display()))
+            .output()
+            .unwrap();
+        let text = |b: &[u8]| String::from_utf8_lossy(b).to_string();
+        (ran.status.code(), text(&ran.stdout), text(&ran.stderr))
+    };
+    for (out, code, exits, why) in [
+        ("test result: FAILED. 900 passed; 1 failed", 101, 101, "red"),
+        ("error: could not compile `x`", 101, 101, "red"),
+        ("test result: FAILED. 900 passed; 1 failed", 0, 1, "red"),
+        ("nothing at all", 0, 1, "did not run"),
+        (
+            "test result: ok. 3 passed; 0 failed",
+            0,
+            1,
+            "only 3 tests ran",
+        ),
+        ("test result: ok. 9000 passed; 0 failed", 0, 0, ""),
+    ] {
+        let (got, shown, said) = checked(out, code);
+        assert_eq!(got, Some(exits), "{out}: {said}");
+        assert!(shown.contains(out), "{out} is not shown: {shown}{said}");
+        assert!(said.contains(why), "{out}: {said}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// Upgrading the plugin over an older binary used to reinstall the older binary:
 /// the installer copied whatever `ana` came first on PATH. And even with the right
 /// engine vendored, the hook launcher also took the first `ana` on PATH, so a
