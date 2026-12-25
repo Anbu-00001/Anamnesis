@@ -382,10 +382,11 @@ pub(crate) fn script_at(toks: &[&str]) -> Option<usize> {
     }
 }
 
-/// The last command of a script that runs tests, if the script's exit status is that command's and
-/// says nothing of how they went: `tail` in `pytest | tail -3`, `echo` in `cargo test; echo done`,
-/// `true` in `make test || true`. Behind `&&`, under `set -e` and, in a pipe, under `set -o
-/// pipefail` a run that failed still ends the script badly. `flags` are those the shell got.
+/// The command that hides how a test run before it ended, in a script whose exit status is that of
+/// its last command: `tail` in `pytest | tail -3`, `echo` in `cargo test; echo done`, `true` in
+/// `make test || true`, and the second run in `cargo test; npm test`. Behind `&&`, under `set -e`
+/// and, in a pipe, under `set -o pipefail` a run that failed still ends the script badly. `flags`
+/// are those the shell got.
 pub(crate) fn hides_a_run(flags: &[&str], script: &str) -> Option<String> {
     let mut commands = Vec::new(); // each with the whole operator before it
     let mut op = String::new();
@@ -406,9 +407,15 @@ pub(crate) fn hides_a_run(flags: &[&str], script: &str) -> Option<String> {
     let errexit = options
         .iter()
         .any(|w| *w == "errexit" || w.starts_with('-') && !w.starts_with("--") && w.contains('e'));
+    let runs = |seg: &str| runs_in(seg).all > 0;
     while let Some((op, last)) = commands.pop() {
         let all = words(&last);
-        let name = only_shows(command_in(&all))?;
+        let toks = command_in(&all);
+        // Any other command may be a check of what the run before it left.
+        let name = match only_shows(toks) {
+            None if !runs(&last) => return None,
+            shows => shows.or(toks.first().map(|t| program(t)))?,
+        };
         let heard = match op.as_str() {
             "&&" => true,
             "|" | "|&" => pipefail,
@@ -416,7 +423,8 @@ pub(crate) fn hides_a_run(flags: &[&str], script: &str) -> Option<String> {
             _ => false,
         };
         if !heard {
-            return (runs_in(script).all > 0).then(|| name.to_string());
+            let hidden = commands.iter().any(|(_, seg)| runs(seg));
+            return hidden.then(|| name.to_string());
         }
     }
     None

@@ -915,6 +915,32 @@ fn a_cargo_pass_needs_to_have_run_a_test() {
     let _ = fs::remove_dir_all(&s.dir);
 }
 
+/// npm, make and a build tool can let a failed test off, and then their 0 is not a pass. A runner's
+/// own 0 is.
+#[test]
+fn the_hook_takes_no_pass_from_a_program_that_let_a_failed_test_off() {
+    let s = setup("let-off");
+    let open = fs::read_to_string(&s.ledger).unwrap();
+    let run = captured_runs()
+        .into_iter()
+        .find(|r| r["name"] == "npm-test-two-runs-fail")
+        .unwrap();
+    let (out, _) = printed(&run);
+    for (cmd, passes) in [
+        ("npm test", false),
+        ("yarn test", false),
+        ("./gradlew test", false),
+        ("./mvnw test", false),
+        ("pytest -s", true),
+    ] {
+        finished(&s, cmd, 0, &out);
+        let graded = resolution(&s).map(|(outcome, ..)| outcome);
+        assert_eq!(graded.as_deref(), passes.then_some("true"), "{cmd}");
+        fs::write(&s.ledger, &open).unwrap();
+    }
+    let _ = fs::remove_dir_all(&s.dir);
+}
+
 /// The hook sees less than `ana run` does, so it may leave a claim open where that would grade
 /// it. What it does grade has to be how the run ended, whatever the runner and its exit status:
 /// `npm test` and `dart test` print no word that the hook knew for a failure, so it graded only
@@ -948,7 +974,7 @@ fn the_hook_grades_a_captured_run_as_it_ended_or_leaves_it_open() {
     let _ = fs::remove_dir_all(&s.dir);
     wrong.sort();
     assert_eq!(wrong, GRADED_WRONG);
-    assert_eq!(graded, [22, 66], "passes and failures graded");
+    assert_eq!(graded, [23, 66], "passes and failures graded");
 }
 
 /// nextest exits 100 on a failed run and prints a summary, not `test result: FAILED`, so

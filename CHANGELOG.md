@@ -14,7 +14,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   (now `v: 3`) also carry `seen`, which is `pass`, `fail` or `unknown` by the line the runner
   prints when it is done, and `seen_by`, what that rests on. It is read the same way for a bare
   run, a piped one and one through `ana run`, and it never settles a claim. The formats are
-  checked against 321 captured runs of cargo, pytest, unittest, node, npm, vitest, jest, mocha,
+  checked against 333 captured runs of cargo, pytest, unittest, node, npm, vitest, jest, mocha,
   go, make, ctest, dart, flutter and gradle (`src/seen.rs`, `tests/runner_output.rs`).
   Against 120 recorded runs set aside for the check, none of its 88 answers was wrong. The rest
   it calls `unknown`, and in piped bare runs those are mostly failures looked at in detail, so a
@@ -51,8 +51,13 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   test, and when every test is skipped, and a claim that the tests pass was settled by that. The
   grader now goes by the line the runner ends with and leaves the claim open, also behind make
   and npm. The same goes for `make test` beside a folder called `test` (`'test' is up to date.`),
-  for `npm test --if-present` where there is no script, and for a failed test that `|| true` in a
-  package's script let off. A program that is no known test runner keeps its own exit status.
+  and for `npm test --if-present` where there is no script. A program that is no known test runner
+  keeps its own exit status.
+- **A failed test that was let off was graded TRUE.** `|| true` in a package's script, a `-` before
+  a recipe in a makefile, or `pytest a; pytest b` in either lets npm and make exit 0 over a failed
+  test. The claim now stays open, also when other tests passed beside it, and the same goes for a
+  loop of runs in a pinned script. A runner's own 0 is still its word: what one of its tests printed
+  does not outweigh it.
 - **Commands that only list or build tests settle nothing**: `go test -c`, `make -n test`, `ctest
   -N`, `vitest list`, `pytest --setup-plan`, `mvn test -DskipTests`. `pytest --setup-show` does
   run them, and is graded again. The hook no longer takes `gradle build -x test` for a test run.
@@ -61,9 +66,11 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   and 143, 124 for a test run, and what cargo, make and pytest say of it under a status of their
   own. So does exit 125, by which `env`, `nice` and `timeout` say that they failed themselves.
 - **A pinned script could hide how its tests ended.** `sh -c "cargo test | tail -3"` exits as
-  `tail` does, so that claim could only come out TRUE. `ana add --check` refuses such a script and
-  names the command that hides the run, and `ana run` leaves a claim pinned to one open. Scripts
-  that pass the status on, by `&&`, `set -e`, `pipefail` or `| grep -q FAILED`, work as before.
+  `tail` does, so that claim could only come out TRUE, and `sh -c "cargo test; npm test"` said
+  nothing of the first run. `ana add --check` refuses such a script and names the command that hides
+  the run, and `ana run` leaves a claim pinned to one open. Scripts that pass the status on, by
+  `&&`, `set -e` or `pipefail`, work as before. So do those that ask something of their own, such as
+  `| grep -q passed`, which is graded by whether the text was there.
 - **The hook settled a claim with another project's tests.** `cd ../other && cargo test`, `cargo
   test --manifest-path ../other/Cargo.toml` and `pytest /tmp/try/test_x.py` answered a claim on
   the project the session is in. They now settle nothing.

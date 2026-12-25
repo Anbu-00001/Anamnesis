@@ -69,7 +69,7 @@ fn outcome(cmd: &str, out: &str) -> &'static str {
 #[test]
 fn every_captured_run_is_read_as_recorded() {
     let runs = captured();
-    assert!(runs.len() >= 321, "only {} runs were read", runs.len());
+    assert!(runs.len() >= 333, "only {} runs were read", runs.len());
     for r in &runs {
         assert_eq!(read(&r.cmd, &r.out), r.seen, "{}: `{}`", r.name, r.cmd);
     }
@@ -124,6 +124,15 @@ const HEAD_HIDES: [&str; 4] = [
     "vitest-error-outside-a-test",
 ];
 
+/// Two runs behind one command, of which the first failed and was let off. `| tail -N` can leave the
+/// second's line alone, and nothing in it says that there was another. Not one of the recorded
+/// commands cut a loop of runs short.
+const TAIL_HIDES: [&str; 3] = [
+    "loop-of-runs-fail",
+    "make-test-two-runs-fail",
+    "npm-test-two-runs-fail",
+];
+
 /// `| tail -N` and `| head -N` may hide the answer. They may not turn it round.
 #[test]
 fn cutting_the_output_short_never_turns_a_pass_into_a_failure_or_back() {
@@ -136,7 +145,11 @@ fn cutting_the_output_short_never_turns_a_pass_into_a_failure_or_back() {
             let last = lines[lines.len() - n..].join("\n");
             let first = lines[..n].join("\n");
             for (cmd, out, hides) in [
-                (format!("{} 2>&1 | tail -{n}", r.cmd), last, false),
+                (
+                    format!("{} 2>&1 | tail -{n}", r.cmd),
+                    last,
+                    TAIL_HIDES.contains(&r.name.as_str()),
+                ),
                 (
                     format!("{} 2>&1 | head -{n}", r.cmd),
                     first,
@@ -800,6 +813,63 @@ fn a_run_that_tested_nothing_is_left_open_behind_make_too() {
     }
 }
 
+/// `pytest a; pytest b` in a package's script, or a `-` before a makefile's first recipe, ends well
+/// whatever the first run did. A program that runs what the project tells it to can let a failed
+/// test off that way. A runner of tests cannot: its own 0 is its word on every test it ran.
+#[test]
+fn a_failed_test_that_was_let_off_is_no_pass() {
+    let counted = run_named("npm-test-two-runs-fail").facts;
+    let unloaded = {
+        let mut facts = run_named("pytest-syntax-error").facts;
+        facts.merge(&run_named("pytest-3pass").facts);
+        facts
+    };
+    let of = |cmd: &str, facts: &RunFacts| grade(&split_command(cmd).unwrap(), 0, facts);
+    for (cmd, graded) in [
+        ("npm test", "none"),
+        ("npm run test:unit", "none"),
+        ("pnpm test", "none"),
+        ("yarn test", "none"),
+        ("bun run test", "none"),
+        ("make test", "none"),
+        ("nice make check", "none"),
+        ("just test", "none"),
+        ("tox", "none"),
+        ("nox -s unit", "none"),
+        ("rake test", "none"),
+        ("bundle exec rake", "none"),
+        ("mvn test", "none"),
+        ("./mvnw test", "none"),
+        ("./gradlew test", "none"),
+        ("bash -c 'for t in a b; do pytest $t; done'", "none"),
+        ("bash -c 't() { pytest $1; }; t a; t b'", "none"),
+        // What one of their tests printed is not theirs.
+        ("cargo test", "pass"),
+        ("pytest -s", "pass"),
+        ("npx jest", "pass"),
+        ("go test -v ./...", "pass"),
+        ("python3 -m unittest", "pass"),
+        // These asked for it, or may have.
+        ("bash -c '! pytest a && pytest b'", "pass"),
+        ("./scripts/fails-without-the-fix.sh", "pass"),
+        (
+            "bash -c 'for t in a b; do ./fails-without $t; done'",
+            "pass",
+        ),
+    ] {
+        for (how, facts) in [("counted", &counted), ("not loaded", &unloaded)] {
+            let mut facts = facts.clone();
+            facts.observe_line("test result: ok. 1 passed; 0 failed; 0 ignored");
+            assert_eq!(of(cmd, &facts), graded, "{cmd}, {how}");
+        }
+    }
+    // Where nothing passed there is nothing to weigh, whoever says 0.
+    let failed = run_named("pytest-1fail-3pass").facts;
+    for cmd in ["pytest -q", "npm test"] {
+        assert_eq!(of(cmd, &failed), "none", "{cmd}");
+    }
+}
+
 /// make names the target it left alone, and only one that is named for tests means that none ran.
 /// A make inside another speaks for one folder of many.
 #[test]
@@ -968,7 +1038,7 @@ fn a_check_that_hides_how_its_test_run_ended_is_refused() {
             assert!(why.contains("hides"), "{why}");
         }
     }
-    assert_eq!(scripts, 30);
+    assert_eq!(scripts, 36);
     for (check, last) in [
         ("sh -c 'cargo test | tail -3'", Some("tail")),
         (
@@ -1008,6 +1078,18 @@ fn a_check_that_hides_how_its_test_run_ended_is_refused() {
         ("bash -c 'set -o errexit; pytest -q; echo done'", None),
         // and either is lost behind `||`.
         ("bash -euo pipefail -c 'pytest -q || true'", Some("true")),
+        // A second run says nothing of how the first one went, unless it waits for it to pass,
+        ("sh -c 'cargo test; npm test'", Some("npm")),
+        ("sh -c 'cargo test || npm test'", Some("npm")),
+        ("sh -c 'cargo test & npm test'", Some("npm")),
+        ("sh -c 'cargo test; sh -c \"npm test\"'", Some("sh")),
+        ("sh -c 'cd a && cargo test; cd b && npm test'", Some("cd")),
+        ("bash -ec 'cargo test; npm test'", None),
+        ("sh -c 'cargo test && npm test'", None),
+        ("sh -c 'cargo test && npm test | tail -3'", Some("tail")),
+        // and before the first there is nothing to hide.
+        ("sh -c 'cargo build; npm test'", None),
+        ("sh -c 'echo start; npm test && echo done'", None),
         // The last command is all that ran after `&&`, and what came before it was heard.
         ("sh -c 'pytest -q | tail -1 && echo done'", Some("tail")),
         ("sh -c 'cargo build && cargo test && echo done'", None),

@@ -181,8 +181,10 @@ The pinned line is split into words as a shell would (quotes work, nothing is ex
 and compared word for word, so `--check 'pytest -k "not slow"'` is settled by
 `ana run <id> -- pytest -k "not slow"`. A runner is judged by the rules above, also behind
 `nice`, `env A=1`, `timeout 600` or `sh -c "one command"`, but it needs no words for a pass: this
-status is its own. A script that hides how its tests ended is refused as a check. `sh -c "cargo
-test | tail -3"` exits as `tail` does, and could only ever say TRUE.
+status is its own. Where npm, make or a loop in a script ends with 0 over a test that failed, the
+claim stays open. A script that hides how its tests ended is refused as a check. `sh -c "cargo
+test | tail -3"` exits as `tail` does, and could only ever say TRUE, and `sh -c "cargo test; npm
+test"` says nothing of the first run. Join two runs with `&&`.
 
 The pinned text is only compared, never executed: a ledger holds words anyone can have
 written, and a command read from one would be remote code execution by import. A

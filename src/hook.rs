@@ -767,7 +767,9 @@ const SHELL_SYNTAX: [char; 14] = [
 /// A leading `cd DIR &&` is allowed, with a plain directory word, since it is how agents
 /// run tests. The runner must then be the command itself, not a word in an `echo`.
 /// Builds and lints are not tests: `cargo build` is not an answer to "the tests pass".
-fn test_run(cmd: &str) -> Option<Runner> {
+///
+/// With the runner comes whether it may let a failed test off ([`lets_off`]).
+fn test_run(cmd: &str) -> Option<(Runner, bool)> {
     let cmd = cmd.trim();
     if cmd.is_empty() || cmd.contains(SHELL_SYNTAX) {
         return None;
@@ -790,7 +792,7 @@ fn test_run(cmd: &str) -> Option<Runner> {
         }
         toks.remove(0);
     }
-    runner_of(&toks)
+    Some((runner_of(&toks)?, lets_off(&toks)))
 }
 
 /// `cd DIR` where DIR is a plain path word, so nothing in it can be an operator.
@@ -995,24 +997,37 @@ fn judge_any(code: i64, facts: &RunFacts, tests: bool) -> Option<RunJudgement> {
     None
 }
 
-/// A test run that ended with 0. `|| true` in a package's script, or a `-` before the recipe in a
-/// makefile, let a failed test off.
-fn ended_well(facts: &RunFacts) -> RunJudgement {
+/// Whether a command runs what the project tells it to, and so may have been told to let a failed
+/// test off: by `|| true` or `;` in a package's script, by a `-` before a recipe in a makefile, by
+/// `testFailureIgnore` in Maven's pom. A runner of tests exits 0 on its own word.
+fn lets_off(t: &[&str]) -> bool {
+    const RELAYS: [&str; 14] = [
+        "npm", "pnpm", "yarn", "bun", "make", "just", "tox", "nox", "rake", "bundle", "mvn",
+        "mvnw", "gradle", "gradlew",
+    ];
+    t.first()
+        .is_some_and(|t| RELAYS.contains(&t.trim_start_matches("./")))
+}
+
+/// A test run that ended with 0. Behind a program that lets a failed test off ([`lets_off`]) that
+/// is no pass beside one, and nowhere is it a pass if none passed.
+fn ended_well(facts: &RunFacts, lets_off: bool) -> RunJudgement {
     let ended = facts.closing.ended();
-    if ended.failed && !ended.passed {
+    if (ended.failed || ended.broke) && (lets_off || !ended.passed) {
         RunJudgement::NotGraded("a test failed, and it exited 0 all the same")
     } else {
         RunJudgement::Passed
     }
 }
 
-/// Judge a finished run of `runner` from its exit `code` and what its output showed.
-fn judge(runner: Runner, code: i64, facts: &RunFacts) -> RunJudgement {
+/// Judge a finished run of `runner` from its exit `code` and what its output showed. `lets_off` is
+/// for the command it was started by.
+fn judge(runner: Runner, lets_off: bool, code: i64, facts: &RunFacts) -> RunJudgement {
     if let Some(answer) = judge_any(code, facts, true) {
         answer
     } else if code == 0 {
         if runner.confirms_pass(facts) {
-            ended_well(facts)
+            ended_well(facts, lets_off)
         } else {
             RunJudgement::NotGraded("no test was seen to pass")
         }
@@ -1051,28 +1066,31 @@ pub fn judge_run(argv: &[String], code: i64, facts: &RunFacts) -> RunJudgement {
         return RunJudgement::NotGraded("its last command hides how the test run in it ended");
     }
     let runner = runner_of(&toks);
+    let lets_off = lets_off(&toks);
     match runner {
-        Some(Runner::Cargo) => return judge(Runner::Cargo, code, facts),
+        Some(Runner::Cargo) => return judge(Runner::Cargo, lets_off, code, facts),
         // A runner that ended well needs no words for it. yarn and pnpm run a script as npm does,
         // but what they print when they cannot is not known here, so a pass has to show as well.
         Some(Runner::Other)
             if code != 0 || matches!(toks[..], ["pnpm" | "yarn", ..] | ["bun", "run", ..]) =>
         {
-            return judge(Runner::Other, code, facts)
+            return judge(Runner::Other, lets_off, code, facts)
         }
-        Some(Runner::Npm) if facts.npm_error => return judge(Runner::Npm, code, facts),
+        Some(Runner::Npm) if facts.npm_error => return judge(Runner::Npm, lets_off, code, facts),
         Some(Runner::Npm) if toks.contains(&"--if-present") && !facts.printed => {
             return RunJudgement::NotGraded("npm found no script to run")
         }
         _ => {}
     }
     let its_own = runner.is_some() || crate::pin::other_runner(&toks).is_some();
-    let in_script = crate::pin::script_at(&toks).and_then(|at| toks.get(at));
-    let tests = its_own || in_script.is_some_and(|s| crate::pin::runs_in(s).all > 0);
-    if let Some(answer) = judge_any(code, facts, tests) {
+    let script = crate::pin::script_at(&toks).and_then(|at| toks.get(at));
+    let runs = script.map_or_else(Default::default, |s| crate::pin::runs_in(s));
+    // A loop goes on after a run that failed, and ends as its last one does.
+    let loops = runs.all > 0 && runs.more;
+    if let Some(answer) = judge_any(code, facts, its_own || runs.all > 0) {
         answer
-    } else if code == 0 && its_own {
-        ended_well(facts)
+    } else if code == 0 && (its_own || loops) {
+        ended_well(facts, lets_off || loops)
     } else if code == 0 {
         RunJudgement::Passed
     } else if facts.env_error && (!facts.fail_marker || facts.closing.ended().broke) {
@@ -1106,7 +1124,7 @@ fn grade_of(event: Event, input: &Value, cmd: &str) -> Grade {
     if in_background(input) {
         return Grade::NotATest;
     }
-    let Some(runner) = test_run(cmd) else {
+    let Some((runner, lets_off)) = test_run(cmd) else {
         return if event == Event::PostTool
             && !is_ana_run(cmd)
             && crate::pin::test_run_in(cmd).is_some()
@@ -1125,7 +1143,7 @@ fn grade_of(event: Event, input: &Value, cmd: &str) -> Grade {
                 text("/tool_response/stdout"),
                 text("/tool_response/stderr")
             );
-            match judge(runner, 0, &RunFacts::of(&out)) {
+            match judge(runner, lets_off, 0, &RunFacts::of(&out)) {
                 RunJudgement::Passed => Grade::Exit(0),
                 _ => Grade::Untrusted,
             }
@@ -1136,7 +1154,7 @@ fn grade_of(event: Event, input: &Value, cmd: &str) -> Grade {
             }
             let error = text("/error");
             match exit_code_in(error) {
-                Some(code) => match judge(runner, code, &RunFacts::of(error)) {
+                Some(code) => match judge(runner, lets_off, code, &RunFacts::of(error)) {
                     RunJudgement::Failed => Grade::Exit(code),
                     _ => Grade::NotATest,
                 },
@@ -1819,8 +1837,8 @@ mod tests {
 
     #[test]
     fn a_test_failure_is_only_the_runners_own_failure_code() {
-        assert_eq!(test_run("cargo test").unwrap().failure_codes(), [101]);
-        assert_eq!(test_run("pytest").unwrap().failure_codes(), [1]);
+        assert_eq!(test_run("cargo test").unwrap().0.failure_codes(), [101]);
+        assert_eq!(test_run("pytest").unwrap().0.failure_codes(), [1]);
     }
 
     #[test]

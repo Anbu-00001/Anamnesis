@@ -173,7 +173,7 @@ pub fn pin(raw: &str) -> Result<String, String> {
     }
     if let Some(last) = hidden_by(&run) {
         return Err(format!(
-            "--check settles nothing: a script exits as its last command does, and `{last}` hides how the test run before it ended. Pin the test run by itself."
+            "--check settles nothing: a script exits as its last command does, and `{last}` hides how the test run before it ended. Pin the test run by itself, or join two runs with `&&`."
         ));
     }
     Ok(t.to_string())
