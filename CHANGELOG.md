@@ -56,7 +56,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   grader now goes by the line the runner ends with and leaves the claim open, also behind make
   and npm. The same goes for `make test` beside a folder called `test` (`'test' is up to date.`),
   and for `npm test --if-present` where there is no script. A program that is no known test runner
-  keeps its own exit status.
+  keeps its own exit status, and so does go where a package's tests were all skipped: it prints the
+  same `ok` as for a pass.
 - **A failed test that was let off was graded TRUE.** `|| true` in a package's script, a `-` before
   a recipe in a makefile, or `pytest a; pytest b` in either lets npm and make exit 0 over a failed
   test. The claim now stays open, also when other tests passed beside it, and the same goes for a

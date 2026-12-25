@@ -409,8 +409,10 @@ written itself. What changes:
   leaves no line, so counting it would give ON weeks a kind of run OFF weeks cannot have.
   A command held in a variable (`C="pytest -q"; ana run $ID -- $C`) is read by the variable's
   value. Without that, one in eight test runs through `ana run` looked like such a script.
-- **Rule 4** takes its 90% over all run lines, and rule 5's count of `ana` calls does too. Over
-  graded lines both would have been empty.
+- **Rule 4** takes its 90% over all run lines. Over graded lines it would have been empty.
+- **Rule 5, what is counted.** Its `ana` calls in OFF weeks, which the paragraph on contamination
+  says are counted, are `ana run` calls: `ana add` and the MCP tools leave no line. Its test runs
+  per edit-turn are those after the turn's last edit.
 - **The report opens with what the log can say:** test runs whose end is known, per arm and form,
   and why the others' are not. Below half in either arm it says in capitals that the log is to be
   repaired before anything else is read.
@@ -437,6 +439,15 @@ lower for bare runs. The outcome is less exposed: it takes the first run after a
 seldom such a second look. Replayed over the old transcripts, 127 of 147 first bare runs could be
 read and 137 of 154 first `ana run`s, and of the rest only 3 and 1 showed a failure's details. The
 third reading above is there in case that changes.
+
+**Where it is known to be wrong.** `tests/runner_output.rs` names every captured run that it
+misreads. go prints `ok` for a package whose tests were all skipped, which reads as a pass. go,
+node, jest and ctest count a test that was killed from outside as one that failed, and gradle says
+`BUILD FAILED` where a library could not be fetched. A test that prints a runner's closing line is
+believed. And a filter such as `| tail -3` can take away the line that says nothing was tested, or
+the first of two runs in one script, and leave one that looks like a small run's end. The old
+transcripts, 7,464 commands with a test run in them, hold no killed test and no loop of runs that
+was cut short. How often the others occur in them was not counted.
 
 Rules 2, 3 and 6, the pairs, the draw and the power figures stand. What is weaker than an exit
 status: a program can print any line it likes. `| head -5` can cut off a failure that came after

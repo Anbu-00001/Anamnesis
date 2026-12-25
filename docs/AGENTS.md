@@ -151,8 +151,8 @@ What is graded, and what is deliberately not:
   has one that was asked for a test or given an argument that does not exist.
 - **A pass needs a test to have visibly passed.** For cargo, a `test result: ok. N
   passed` with N above 0, summed across every test binary, and for the others their own
-  words. A filter that matches nothing, a suite with every test skipped, or output hidden by
-  `> log` is not graded.
+  words. A filter that matches nothing, a suite with every test skipped (but for go's, see below),
+  or output hidden by `> log` is not graded.
 
 What it cannot do. The exit status says the command passed, not that the claim was
 about the right command: an agent that logs "the tests pass" and then runs one narrow

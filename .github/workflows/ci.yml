@@ -45,9 +45,9 @@ jobs:
       - name: Self-tests of the reports
         if: matrix.os == 'ubuntu-latest'
         run: |
-          for report in $(grep -l -e --selftest validation/*.py); do
+          for report in audit_report crossover_report outcome_coverage pool_evalues test_integrity_replay; do
             echo "$report"
-            python3 "$report" --selftest
+            python3 "validation/$report.py" --selftest
           done
       # Finding B arrived three times by three different routes. The phrase does
       # not exist in the program; this keeps it that way.
@@ -80,7 +80,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Demo works from a cold start
         run: |
-          cargo run --quiet -- demo | grep -q "shape of your judgement"
+          cargo run --quiet -- demo > "$RUNNER_TEMP/demo.txt" # behind a pipe its status would be lost
+          grep -q "shape of your judgement" "$RUNNER_TEMP/demo.txt"
           cargo run --quiet -- where
       - name: README examples are not stale
         run: |

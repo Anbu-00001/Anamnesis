@@ -146,7 +146,7 @@ def report(events, trial, today, out=sys.stdout):
         p("No run line says how the run ended (`seen`). The engine that writes this log is older than "
           "0.7.0, and no turn can be counted.")
         return
-    p(f"Counted from {first}, the first day on which the log could say how a run ended.")
+    p(f"Counted from {first}: the later of that day and the first on which the log says how a run ended.")
     if not turns:
         p("No edit-turn in the window yet.")
         return
