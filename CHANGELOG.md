@@ -158,6 +158,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   script that calls a write and quotes a kept path or none (`surface::script_writes`, logged
   as `script`). Lines gain `hows`; `classes` now come from the written paths. Logging only:
   nothing the model sees changes (MEASUREMENT.md, addendum 5, note of 2026-11-27).
+- **The release workflow ran a third party's action beside the token that signs the binaries**, and
+  named it by a tag, which can be moved to other code. Every action is now named by its commit, in
+  CI too, and the build attestation is made in a job of its own, where only GitHub's actions run.
+  The job that publishes can write a release and cannot sign, and the others can only read.
 - CI had not run the test suite on Windows since before 0.4.0: the step printed nothing and counted
   as a success. It runs there now, with a floor of its own on the number of tests, and a red suite
   shows what cargo said on every system. Its first run found one fault: git had put Windows line

@@ -2015,6 +2015,55 @@ fn the_test_count_check_shows_a_red_suite() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// A tag of an action can be moved to other code, and the job that published a release ran one of a
+/// third party's beside the token by which the binaries are signed. Every action is named by its
+/// commit, only what must write may, and that token is in reach of GitHub's own actions alone.
+#[test]
+fn workflows_name_actions_by_commit_and_keep_the_signing_token_to_themselves() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows");
+    let (mut actions, mut signing) = (0, 0);
+    for file in fs::read_dir(dir).unwrap() {
+        let path = file.unwrap().path();
+        let text = fs::read_to_string(&path).unwrap();
+        let (head, jobs) = text.split_once("\njobs:\n").unwrap();
+        assert!(
+            head.ends_with("permissions:\n  contents: read\n") && !head.contains(": write"),
+            "{}: every job could write",
+            path.display()
+        );
+        // A job begins at a name two spaces in; what it holds stands further in.
+        let is_job = |l: &&str| l.starts_with("  ") && !l.starts_with("   ") && l.ends_with(':');
+        let mut lines = jobs.lines().peekable();
+        while let Some(name) = lines.next() {
+            if !is_job(&name) {
+                continue;
+            }
+            let mut uses = Vec::new();
+            let mut signs = false;
+            while let Some(line) = lines.next_if(|l| !is_job(l)) {
+                signs |= line.trim() == "id-token: write";
+                if let Some((_, action)) = line.split_once("uses: ") {
+                    uses.push(action);
+                }
+            }
+            for action in &uses {
+                let (what, commit) = action.split_once('@').unwrap();
+                let (commit, version) = commit.split_once(" # ").unwrap_or((commit, ""));
+                assert!(
+                    commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit()),
+                    "{name} runs {action}, which can change under it"
+                );
+                assert!(!version.is_empty(), "{action}: say which version that is");
+                assert!(!signs || what.starts_with("actions/"), "{name} {action}");
+            }
+            actions += uses.len();
+            signing += usize::from(signs);
+        }
+    }
+    assert!(actions >= 10, "{actions}");
+    assert_eq!(signing, 1);
+}
+
 /// The installer says what it would change and that it changed nothing, and by then it had made
 /// `~/.claude/settings.json`. And taking out hooks that were never there ended in an error of jq's.
 #[cfg(unix)]
