@@ -239,7 +239,7 @@ impl VoidAccount {
     /// The share of settled claims that were voided, or `None` when there is none to
     /// speak of.
     pub fn void_rate(&self) -> Option<f64> {
-        (self.total > 0 && self.settled > 0).then(|| self.total as f64 / self.settled as f64)
+        (self.total > 0 && self.settled > 0).then_some(self.total as f64 / self.settled as f64)
     }
 
     /// How many settled claims were edited out of the record, and the words for how:
@@ -256,7 +256,7 @@ impl VoidAccount {
     /// The share of settled claims that were voided or reworded.
     pub fn edit_rate(&self) -> Option<f64> {
         let edited = self.total + self.reworded;
-        (edited > 0 && self.settled > 0).then(|| edited as f64 / self.settled as f64)
+        (edited > 0 && self.settled > 0).then_some(edited as f64 / self.settled as f64)
     }
 
     /// Whether the voids and rewordings are numerous enough that no verdict should be read.

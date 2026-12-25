@@ -35,13 +35,17 @@ fn create_private_dir(dir: &Path) -> io::Result<()> {
 /// Open options for a file only its owner may read. A no-op off Unix, where files
 /// inherit their folder's access list.
 fn private_file() -> OpenOptions {
-    let mut o = OpenOptions::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
+        let mut o = OpenOptions::new();
         o.mode(0o600);
+        o
     }
-    o
+    #[cfg(not(unix))]
+    {
+        OpenOptions::new()
+    }
 }
 
 /// Append one line to a private log file, creating it (and its directory) owner-only.
