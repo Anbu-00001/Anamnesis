@@ -121,6 +121,48 @@ fn a_passing_test_run_is_graded_true_from_the_payload_claude_code_really_sends()
     }
 }
 
+/// One run answers for one project. A claim on another, or on none, stays open, though it was
+/// logged in the same minute and is about tests too.
+#[test]
+fn a_test_run_grades_the_claims_of_its_own_project_and_no_others() {
+    let s = setup("whose");
+    let mut v: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&s.ledger).unwrap()).unwrap();
+    for (id, tags) in [
+        (
+            "other",
+            vec!["who:claude", "kind:tests-pass", "project:other"],
+        ),
+        (
+            "longer",
+            vec!["who:claude", "kind:tests-pass", "project:project-two"],
+        ),
+        ("none", vec!["who:claude", "kind:tests-pass"]),
+        (
+            "nottests",
+            vec!["who:claude", "kind:estimate", "project:project"],
+        ),
+    ] {
+        let mut c = v["claims"][0].clone();
+        c["id"] = id.into();
+        c["tags"] = serde_json::json!(tags);
+        v["claims"].as_array_mut().unwrap().push(c);
+    }
+    fs::write(&s.ledger, v.to_string()).unwrap();
+    hook(&s, "post-tool", &fixture("pass_cargo_test"));
+    let v: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&s.ledger).unwrap()).unwrap();
+    let graded: Vec<&str> = v["claims"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| !c["resolution"].is_null())
+        .map(|c| c["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(graded, ["testspass1"]);
+    let _ = fs::remove_dir_all(&s.dir);
+}
+
 #[test]
 fn a_failing_test_run_is_graded_false_from_the_failure_event() {
     let s = setup("fail101");

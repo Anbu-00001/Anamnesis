@@ -2317,6 +2317,9 @@ mod tests {
 
         // Below even odds (after any correction) → abstain, not verify.
         assert_eq!(decide(0.40, None, 1.0, 0.2).act, Act::Abstain);
+        // Even odds are not below them.
+        assert_eq!(decide(0.50, None, 1.0, 0.2).act, Act::Verify);
+        assert_eq!(decide(0.499, None, 1.0, 0.2).act, Act::Abstain);
     }
 
     #[test]
@@ -2446,6 +2449,49 @@ mod tests {
             "0.4 should be pushed down, got {}",
             r.apply(0.4)
         );
+    }
+
+    /// The fit held against its own definition: no map near it has a lower loss. The penalty pulls
+    /// the slope to 1, which changes nothing, and never to 0, which gives one answer to everything.
+    #[test]
+    fn the_recalibration_fit_is_the_minimum_of_the_loss_it_names() {
+        let ridge = 1.5;
+        let loss = |a: f64, b: f64, samples: &[Sample]| -> f64 {
+            let misses: f64 = samples
+                .iter()
+                .map(|s| {
+                    let q = sigmoid(a + b * logit(s.prob));
+                    -(s.outcome * q.ln() + (1.0 - s.outcome) * (1.0 - q).ln())
+                })
+                .sum();
+            misses + 0.5 * ridge * (a * a + (b - 1.0) * (b - 1.0))
+        };
+        // Said, and how many of ten came true: too sure, too unsure, and leaning to yes.
+        for said in [
+            [(0.9, 6), (0.8, 5), (0.3, 5)],
+            [(0.6, 9), (0.55, 8), (0.4, 1)],
+            [(0.9, 7), (0.6, 3), (0.3, 1)],
+        ] {
+            let samples: Vec<Sample> = said
+                .iter()
+                .flat_map(|&(prob, true_of_ten)| {
+                    (0..10).map(move |i| Sample {
+                        prob,
+                        outcome: f64::from(i < true_of_ten),
+                    })
+                })
+                .collect();
+            let r = fit_recalibration(&samples, ridge).unwrap();
+            let best = loss(r.a, r.b, &samples);
+            for (da, db) in [(0.01, 0.0), (-0.01, 0.0), (0.0, 0.01), (0.0, -0.01)] {
+                assert!(
+                    loss(r.a + da, r.b + db, &samples) > best,
+                    "{said:?}: ({}, {}) is not the lowest",
+                    r.a,
+                    r.b
+                );
+            }
+        }
     }
 
     #[test]

@@ -2042,6 +2042,58 @@ mod tests {
         NaiveDate::from_ymd_opt(2026, 1, 1).unwrap()
     }
 
+    /// The line speaks of what the evidence test has read. Calls that are graded and not yet due
+    /// are not in it, and "none of your 0 graded calls" is not a thing to open a session with.
+    #[test]
+    fn the_standing_line_counts_the_calls_in_the_test_and_not_the_graded_ones() {
+        let claim = |i: usize, by: &str, void: bool| {
+            let mut c = serde_json::json!({
+                "id": format!("c{i}"), "statement": "s", "created_at": "2025-12-30T00:00:00Z",
+                "resolve_by": by, "tags": ["who:claude"], "kind": "binary",
+                "forecasts": [{"at": "2025-12-30T00:00:00Z", "prob": 0.7}]
+            });
+            if void {
+                c["void"] = serde_json::json!({"at": "2025-12-31T00:00:00Z", "reason": "r"});
+            } else {
+                c["resolution"] =
+                    serde_json::json!({"at": "2025-12-31T00:00:00Z", "outcome": "true"});
+            }
+            c
+        };
+        let line = |by: &str| {
+            let claims: Vec<_> = (0..12).map(|i| claim(i, by, i >= 9)).collect();
+            let ledger: Ledger =
+                serde_json::from_value(serde_json::json!({ "claims": claims })).unwrap();
+            standing_line(&ReportData::compute(&ledger, None, 10, today_for_test()))
+        };
+        assert!(line("2025-12-31").is_some_and(|l| l.contains("your 9 graded calls")));
+        assert_eq!(line("2026-06-01"), None);
+    }
+
+    /// A voided claim is nobody's to resolve, so the list of what is due leaves it out.
+    #[test]
+    fn the_due_list_leaves_out_voided_claims_and_those_of_other_projects() {
+        let claim = |id: &str, project: &str, void: serde_json::Value| {
+            serde_json::json!({
+                "id": id, "statement": "s", "created_at": "2025-12-01T00:00:00Z",
+                "resolve_by": "2025-12-31", "kind": "binary",
+                "tags": [format!("project:{project}")], "void": void,
+                "forecasts": [{"at": "2025-12-01T00:00:00Z", "prob": 0.7}]
+            })
+        };
+        let gone = serde_json::json!({"at": "2025-12-02T00:00:00Z", "reason": "r"});
+        let ledger: Ledger = serde_json::from_value(serde_json::json!({ "claims": [
+            claim("voided", "here", gone),
+            claim("due", "here", serde_json::Value::Null),
+            claim("elsewhere", "there", serde_json::Value::Null),
+        ]}))
+        .unwrap();
+        let lines = due_lines(&ledger, today_for_test(), "here").join("\n");
+        assert!(lines.contains("[due]"), "{lines}");
+        assert!(!lines.contains("[voided]"), "{lines}");
+        assert!(!lines.contains("[elsewhere]"), "{lines}");
+    }
+
     #[test]
     fn claude_and_claude_code_are_one_agent_and_other_clients_are_not() {
         let claim = |id: &str, tags: &[&str]| -> Claim {

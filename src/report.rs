@@ -660,8 +660,9 @@ pub struct ResolutionDiscipline {
     pub resolution_rate: f64,
     pub resolved: usize,
     pub open: usize,
-    /// Open claims already past their `resolve_by` date — rotting in the drawer
-    /// rather than legitimately pending.
+    /// Open claims whose due date is over (their `resolve_by`, or the horizon of a claim
+    /// that gave none: `evidence::came_due`, as the Stop hook counts them) — rotting in
+    /// the drawer rather than legitimately pending.
     pub overdue: usize,
     /// Mean boldness of resolved vs. still-open binary forecasts — the confidence
     /// profile of what you graded vs. what you didn't. `None` when a side is empty.
@@ -1260,7 +1261,7 @@ impl ReportData {
             (total > 0).then(|| {
                 let overdue = open_claims
                     .iter()
-                    .filter(|c| matches!(c.resolve_by, Some(d) if d <= today))
+                    .filter(|c| crate::evidence::came_due(c, today))
                     .count();
                 let resolved_probs: Vec<f64> = resolved_claims
                     .iter()
@@ -3542,6 +3543,105 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&j).unwrap();
         assert_eq!(v["resolved"], 0);
         assert!(v["brier"].is_null());
+    }
+
+    /// `decide --tag` and `recalibrate` are asked about one kind of call, and answer from it alone.
+    #[test]
+    fn a_correction_for_one_tag_is_fitted_on_that_tag_alone() {
+        let too_sure = |i: usize| binary(&format!("a{i}"), 0.9, i.is_multiple_of(2), &["kind:a"]);
+        let right = |i: usize| binary(&format!("b{i}"), 0.9, !i.is_multiple_of(10), &["kind:b"]);
+        let of = |claims: Vec<Claim>, tag: Option<&str>| {
+            let ledger = Ledger {
+                claims,
+                ..Default::default()
+            };
+            let (map, earned, n, _) = earned_recalibration(&ledger, tag, td());
+            let map = map.unwrap();
+            (map.a, map.b, map.n, earned, n)
+        };
+        let alone: Vec<Claim> = (0..40).map(too_sure).collect();
+        let mixed: Vec<Claim> = (0..40).map(too_sure).chain((0..40).map(right)).collect();
+        assert_eq!(of(mixed.clone(), Some("kind:a")), of(alone.clone(), None));
+        assert_ne!(of(mixed, None), of(alone, None));
+    }
+
+    /// "Past due" is said of a call whose day is over, and of one that gave no day once its
+    /// horizon is. The report named the calls of the same day, and left out the second sort.
+    #[test]
+    fn a_call_due_today_is_not_reported_as_past_due() {
+        let yesterday = td().pred_opt().unwrap();
+        let open = |id: &str, by: Option<NaiveDate>| {
+            let mut c = binary(id, 0.7, true, &[]);
+            c.resolution = None;
+            c.resolve_by = by;
+            c
+        };
+        let overdue = |c: Claim| {
+            let ledger = Ledger {
+                claims: vec![c],
+                ..Default::default()
+            };
+            let d = ReportData::compute(&ledger, None, 10, td());
+            d.resolution_discipline.unwrap().overdue
+        };
+        assert_eq!(overdue(open("today", Some(td()))), 0);
+        assert_eq!(overdue(open("yesterday", Some(yesterday))), 1);
+        assert_eq!(overdue(open("no-date", None)), 1); // logged a year before
+    }
+
+    #[test]
+    fn a_verdict_needs_twenty_graded_calls_and_no_more() {
+        let of = |n| {
+            verdict_from(
+                n,
+                Some(0.2),
+                Some(0.05),
+                Some(0.1),
+                Some(100.0),
+                Some(0.2),
+                Some(0.0),
+                5,
+                false,
+            )
+        };
+        assert_eq!(of(VERDICT_MIN_N - 1), Verdict::InsufficientData);
+        assert_eq!(of(VERDICT_MIN_N), Verdict::Overconfident);
+    }
+
+    #[test]
+    fn text_in_the_card_cannot_open_a_tag() {
+        assert_eq!(
+            esc("<img src=x> & </p>"),
+            "&lt;img src=x&gt; &amp; &lt;/p&gt;"
+        );
+    }
+
+    /// No score of any kind stands beside a withheld verdict, the cat's out of 100 included.
+    #[test]
+    fn a_withheld_verdict_comes_without_a_score() {
+        let mut claims: Vec<Claim> = (0..30)
+            .map(|i| binary(&format!("c{i}"), 0.8, i % 5 != 0, &[]))
+            .collect();
+        for i in 0..5 {
+            let mut c = binary(&format!("v{i}"), 0.8, false, &[]);
+            c.resolution = None;
+            c.void = Some(crate::model::Void {
+                at: now(),
+                reason: "no longer asked".into(),
+            });
+            claims.push(c);
+        }
+        let ledger = Ledger {
+            claims,
+            ..Default::default()
+        };
+        let d = ReportData::compute(&ledger, None, 10, td());
+        assert_eq!(d.verdict, Verdict::Withheld);
+        let cat = mood(&d);
+        assert_eq!(cat.name, "WITHHELD");
+        assert!(!cat.gloss.contains("/100"), "{}", cat.gloss);
+        let plain = render_plain(&ledger, None, 10, td());
+        assert!(!plain.contains("/100"), "{plain}");
     }
 
     #[test]

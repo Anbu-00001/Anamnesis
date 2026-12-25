@@ -115,6 +115,9 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   and no, true and false, y and n, t and f, 1 and 0, and refuses the rest with the claim still
   open. `predict` took a date in the past, by which the answer may be known. It now asks the rule
   that `ana add` asks.
+- **The report called a claim due today overdue, and never one that gave no date.** The Stop hook
+  goes by the day after the due date, and gives a claim without `--by` the 1 to 7 days its kind
+  allows. The report, its card and its JSON now count the same way.
 - Test runs by `node --import tsx --test`, or with any other switch before `--test`, left no line
   in the outcome log, and the reminder to pin a run did not see them. Neither did mocha's. The
   log's `repo` was empty after `cd ..`, and named the wrong one after `cd ~/other` and `cd $DIR`. The

@@ -677,6 +677,45 @@ mod tests {
             ev.oldest_gap.is_none(),
             "the unresolved void leaves no gap to price — it is gone, not pending"
         );
+        // Nor is it gone from the test of its kind, which reads the claims themselves.
+        let listed = binary_evidence_claims(&claims, day(2025, 9, 1), None);
+        assert_eq!(listed.iter().map(|c| &c.id).collect::<Vec<_>>(), ["a"]);
+    }
+
+    fn day(y: i32, m: u32, d: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(y, m, d).unwrap()
+    }
+
+    /// On its due date a claim may fairly be asked for, and is late from the day after.
+    #[test]
+    fn a_claim_due_today_is_in_the_test_and_not_yet_overdue() {
+        let c = claim("t", 0, 0.9, None, 0); // due on 1 February 2025
+        let (eve, due, after) = (day(2025, 1, 31), day(2025, 2, 1), day(2025, 2, 2));
+        let open = std::slice::from_ref(&c);
+        assert_eq!(binary_evidence(open, eve, None).ungraded_due, 0);
+        assert_eq!(binary_evidence(open, due, None).ungraded_due, 1);
+        assert_eq!(void_account(open, eve, None).settled, 0);
+        assert_eq!(void_account(open, due, None).settled, 1);
+        assert!(!came_due(&c, due));
+        assert!(came_due(&c, after));
+    }
+
+    /// The order may only grow at its end. An import can hold a claim whose deadline lay in the
+    /// past when it was written, and that one must not go in before claims already read.
+    #[test]
+    fn a_deadline_before_the_claim_was_written_does_not_jump_the_queue() {
+        let first = claim("first", 0, 0.9, Some(Outcome::True), 40);
+        let mut late = claim("late", 60, 0.6, Some(Outcome::False), 70);
+        late.resolve_by = Some(day(2025, 1, 15));
+        let claims = [late, first];
+        let today = day(2025, 6, 1);
+        let read = binary_evidence(&claims, today, None).samples;
+        assert_eq!(read.iter().map(|s| s.prob).collect::<Vec<_>>(), [0.9, 0.6]);
+        let listed = binary_evidence_claims(&claims, today, None);
+        assert_eq!(
+            listed.iter().map(|c| &c.id).collect::<Vec<_>>(),
+            ["first", "late"]
+        );
     }
 
     #[test]
