@@ -83,6 +83,45 @@ pub struct NumericForecast {
     pub level: f64,
 }
 
+impl NumericForecast {
+    /// `LOW..HIGH` at a level, as the command line and the MCP server both take it.
+    pub fn parse(range: &str, level: f64) -> Result<Self, String> {
+        let (low, high) = range
+            .split_once("..")
+            .ok_or_else(|| format!("interval must look like LOW..HIGH, got '{range}'"))?;
+        let end = |s: &str, which| {
+            s.trim()
+                .parse()
+                .map_err(|_| format!("bad interval {which} '{s}'"))
+        };
+        let interval = Self {
+            low: end(low, "low")?,
+            high: end(high, "high")?,
+            level,
+        };
+        interval.check()?;
+        Ok(interval)
+    }
+
+    /// Whether an answer can be scored against it. Asked of every interval that is typed, sent over
+    /// MCP, read from a ledger or written to one: the server had a rule of its own for the level.
+    pub fn check(&self) -> Result<(), String> {
+        let Self { low, high, level } = *self;
+        if !low.is_finite() || !high.is_finite() {
+            return Err("interval bounds must be finite".into());
+        }
+        if low > high {
+            return Err(format!("interval low must be ≤ high ({low} > {high})"));
+        }
+        if !(level > 0.0 && level < 1.0) {
+            return Err(format!(
+                "level must be strictly between 0 and 1, got {level}"
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// A single dated forecast, with the reasoning that produced it. Exactly one of
 /// `prob` (binary) or `interval` (numeric) is set.
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -633,6 +672,23 @@ mod tests {
             (ns.low, ns.high, ns.level, ns.value),
             (10.0, 20.0, 0.8, 13.0)
         );
+    }
+
+    #[test]
+    fn an_interval_is_read_or_refused() {
+        let ends = |s: &str| NumericForecast::parse(s, 0.8).map(|i| (i.low, i.high));
+        assert_eq!(ends("2..6").unwrap(), (2.0, 6.0));
+        assert_eq!(ends(" -5 .. .5 ").unwrap(), (-5.0, 0.5));
+        assert_eq!(ends("3..3").unwrap(), (3.0, 3.0));
+        for bad in [
+            "6..2", "nope", "2", "2..x", "x..2", "..", "nan..5", "1..inf",
+        ] {
+            assert!(ends(bad).is_err(), "{bad} was read");
+        }
+        for level in [0.0, 1.0, -0.8, 80.0, f64::NAN] {
+            assert!(NumericForecast::parse("2..6", level).is_err(), "{level}");
+        }
+        assert_eq!(NumericForecast::parse("2..6", 0.95).unwrap().level, 0.95);
     }
 
     #[test]

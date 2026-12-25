@@ -182,16 +182,10 @@ pub fn load(path: &Path) -> io::Result<Ledger> {
         return Ok(Ledger::default());
     }
     let ledger: Ledger = serde_json::from_str(&text).map_err(invalid_data)?;
-    validate(&ledger).map_err(|m| io::Error::new(ErrorKind::InvalidData, m))?;
+    validate(&ledger).map_err(invalid_data)?;
     Ok(ledger)
 }
 
-/// Refuse a ledger whose numbers cannot be scored.
-///
-/// The CLI never writes these, but a hand-edited file can hold them, and scoring
-/// them does not fail: it quietly returns a Brier score and a confident verdict
-/// computed from a probability of 1.7. Measured before this check, a ledger with
-/// two such forecasts was reported as `OVERCONFIDENT`.
 /// An id is plain letters, digits, `.`, `_` and `-`, at most 64 characters. Every message
 /// the tool prints names a claim by its id, and the MCP server, the hooks and the report
 /// all echo it to a person or an agent, so it is checked once, here. Generated ids are six
@@ -204,6 +198,12 @@ fn valid_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
 }
 
+/// Refuse a ledger whose numbers cannot be scored, when it is read and before it is written.
+///
+/// A hand-edited file can hold them, and scoring them does not fail: it quietly returns a
+/// Brier score and a confident verdict computed from a probability of 1.7. Measured before
+/// this check, a ledger with two such forecasts was reported as `OVERCONFIDENT`. Written by
+/// this program, they left a ledger that nobody could open again.
 fn validate(ledger: &Ledger) -> Result<(), String> {
     for c in &ledger.claims {
         if !valid_id(&c.id) {
@@ -223,18 +223,17 @@ fn validate(ledger: &Ledger) -> Result<(), String> {
                 }
             }
             if let Some(iv) = f.interval {
-                if iv.low > iv.high {
-                    return Err(format!(
-                        "claim [{}] forecast {n}: interval {}..{} has its low end above its high end",
-                        c.id, iv.low, iv.high
-                    ));
-                }
-                if iv.level <= 0.0 || iv.level >= 1.0 {
-                    return Err(format!(
-                        "claim [{}] forecast {n}: level {} is not strictly between 0 and 1",
-                        c.id, iv.level
-                    ));
-                }
+                iv.check()
+                    .map_err(|e| format!("claim [{}] forecast {n}: {e}", c.id))?;
+            }
+        }
+        // JSON has no word for these: it would keep `null`, and the answer would be lost.
+        for (what, x) in [("value", c.value()), ("stake", Some(c.stake))] {
+            if let Some(x) = x.filter(|x| !x.is_finite()) {
+                return Err(format!(
+                    "claim [{}]: its {what}, {x}, is not a number that can be scored",
+                    c.id
+                ));
             }
         }
     }
@@ -251,6 +250,7 @@ fn validate(ledger: &Ledger) -> Result<(), String> {
 /// rename is what makes "a crash leaves the previous ledger intact" true on a
 /// real filesystem rather than only in program order.
 pub fn save(path: &Path, ledger: &Ledger) -> io::Result<()> {
+    validate(ledger).map_err(invalid_data)?;
     let dir = parent_dir(path).to_path_buf();
     create_private_dir(&dir)?;
     let json = serde_json::to_vec_pretty(ledger).map_err(invalid_data)?;
@@ -357,6 +357,95 @@ mod tests {
         );
         drop(held);
         assert!(lock_within(&path, std::time::Duration::from_millis(150)).is_ok());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// `load` refuses what cannot be scored, and `save` wrote it all the same. One MCP call that
+    /// set a level of 0 left a ledger that no command could open again.
+    #[test]
+    fn nothing_is_written_that_could_not_be_read_again() {
+        let dir = std::env::temp_dir().join(format!("ana_unreadable_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("l.json");
+        let good: Ledger = serde_json::from_str(
+            r#"{"claims": [{
+                "id": "a_1.2-b", "statement": "s", "created_at": "2025-01-01T00:00:00Z",
+                "kind": "numeric", "stake": 2.0,
+                "forecasts": [{"at": "2025-01-01T00:00:00Z", "interval": {"low": 4, "high": 5, "level": 0.8}}],
+                "resolution": {"at": "2025-01-02T00:00:00Z", "value": 4.5}
+            }]}"#,
+        )
+        .unwrap();
+        save(&path, &good).unwrap();
+        let before = fs::read(&path).unwrap();
+
+        type Edit = fn(&mut Claim);
+        fn interval(c: &mut Claim) -> &mut crate::model::NumericForecast {
+            c.forecasts[0].interval.as_mut().unwrap()
+        }
+        let in_json: [(&str, Edit); 10] = [
+            ("no id", |c| c.id.clear()),
+            ("an id with a space", |c| c.id = "a 1".into()),
+            ("an id of 65 characters", |c| c.id = "a".repeat(65)),
+            ("a probability of 1.7", |c| c.forecasts[0].prob = Some(1.7)),
+            ("a probability of -0.1", |c| {
+                c.forecasts[0].prob = Some(-0.1)
+            }),
+            ("an interval upside down", |c| interval(c).high = 3.9),
+            ("a level of 0", |c| interval(c).level = 0.0),
+            ("a level of 1", |c| interval(c).level = 1.0),
+            ("a level of -0.8", |c| interval(c).level = -0.8),
+            ("a revision to a level of 0", |c| {
+                let first = c.forecasts[0].clone();
+                interval(c).level = 0.0;
+                c.forecasts.insert(0, first);
+            }),
+        ];
+        // JSON has no word for these. They would be written as `null`, which is a lost answer in
+        // the best case and in the worst a file that does not load.
+        let not_in_json: [(&str, Edit); 7] = [
+            ("a probability that is no number", |c| {
+                c.forecasts[0].prob = Some(f64::NAN)
+            }),
+            ("an interval from no number", |c| interval(c).low = f64::NAN),
+            ("an interval without an end", |c| {
+                interval(c).high = f64::INFINITY
+            }),
+            ("a level that is no number", |c| {
+                interval(c).level = f64::NAN
+            }),
+            ("an answer that is no number", |c| {
+                c.resolution.as_mut().unwrap().value = Some(f64::NAN)
+            }),
+            ("an endless answer", |c| {
+                c.resolution.as_mut().unwrap().value = Some(f64::NEG_INFINITY)
+            }),
+            ("an endless stake", |c| c.stake = f64::INFINITY),
+        ];
+        for (n, (name, edit)) in in_json.iter().chain(&not_in_json).enumerate() {
+            let mut bad = good.clone();
+            edit(&mut bad.claims[0]);
+            assert!(save(&path, &bad).is_err(), "{name} was written");
+            assert_eq!(
+                fs::read(&path).unwrap(),
+                before,
+                "{name}: the file has changed"
+            );
+            if n < in_json.len() {
+                let by_hand = dir.join("by-hand.json");
+                fs::write(&by_hand, serde_json::to_vec(&bad).unwrap()).unwrap();
+                assert!(load(&by_hand).is_err(), "{name} was read");
+            }
+        }
+        // The longest id there may be, and every sign one may hold.
+        let mut longest = good.clone();
+        longest.claims[0].id = "A.b_c-9".repeat(10)[..64].into();
+        save(&path, &longest).unwrap();
+        assert_eq!(
+            load(&path).unwrap().claims[0].id,
+            longest.claims[0].id,
+            "a plain id is left alone"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 

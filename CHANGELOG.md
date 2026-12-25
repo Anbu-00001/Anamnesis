@@ -105,6 +105,11 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   that one and the one in `~/.anamnesis/bin`. They now look through all of `PATH`, past any other
   program called `ana`, and give up one that has not answered in two seconds. Without a `HOME`
   they failed at every call; now they do without the installed engine.
+- **One MCP call could leave a ledger that nothing could open.** `update` took a level of 0, which
+  `predict` refuses, and wrote it. After that every tool and every command refused the file, until
+  its backup was put back by hand. One rule now reads an interval for the command line, the MCP
+  server and the file, and a ledger is checked before it is written as it is when it is read. So
+  `ana resolve <id> --value nan` is refused too: it said "resolved" and kept no answer.
 - Test runs by `node --import tsx --test`, or with any other switch before `--test`, left no line
   in the outcome log, and the reminder to pin a run did not see them. Neither did mocha's. The
   log's `repo` was empty after `cd ..`, and named the wrong one after `cd ~/other` and `cd $DIR`. The

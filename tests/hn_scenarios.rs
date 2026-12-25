@@ -884,6 +884,54 @@ fn mcp_tags_predictions_with_the_real_client() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// One call of the MCP server's tool, on its own: the text of the answer, and whether it is an error.
+fn mcp_call(ledger: &Path, tool: &str, arguments: serde_json::Value) -> (String, bool) {
+    let request = serde_json::json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": tool, "arguments": arguments }
+    });
+    let reply = mcp(ledger, &[&request.to_string()], &[]).remove(0);
+    let result = &reply["result"];
+    (
+        result["content"][0]["text"].as_str().unwrap().to_string(),
+        result["isError"].as_bool().unwrap(),
+    )
+}
+
+/// `update` took a level of 0, which `predict` refuses, and wrote it. From then on neither the
+/// server nor the command line could read the ledger, until its backup was put back by hand.
+#[test]
+fn an_update_over_mcp_cannot_leave_a_ledger_nobody_can_read() {
+    let dir = workdir("mcplevel");
+    let ledger = dir.join("l.json");
+    let numeric =
+        serde_json::json!({"statement": "days it takes", "interval": "1..5", "by": "2099-01-01"});
+    let (text, error) = mcp_call(&ledger, "predict", numeric);
+    assert!(!error, "{text}");
+    let id = text.split(['[', ']']).nth(1).unwrap().to_string();
+    let before = fs::read(&ledger).unwrap();
+
+    for level in [0.0, 1.0, -0.5, 80.0] {
+        let (text, error) = mcp_call(
+            &ledger,
+            "update",
+            serde_json::json!({"id": id, "interval": "2..4", "level": level}),
+        );
+        assert!(error && text.contains("strictly between 0 and 1"), "{text}");
+    }
+    assert_eq!(fs::read(&ledger).unwrap(), before, "nothing may be written");
+    let (out, err, ok) = run(&ledger, &["list"]);
+    assert!(ok && out.contains("days it takes"), "{out}{err}");
+
+    // A level that can be meant is still taken, and so is none.
+    let ninety = serde_json::json!({"id": id, "interval": "2..4", "level": 0.9});
+    assert!(!mcp_call(&ledger, "update", ninety).1);
+    let same = serde_json::json!({"id": id, "interval": "2..3"});
+    let (text, error) = mcp_call(&ledger, "update", same);
+    assert!(!error && text.contains("@ 90%"), "{text}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// `void` and `amend` exist over MCP too, or an agent that notices its own bad
 /// question has no way to annul it but to edit JSON behind the tool's back.
 #[test]
@@ -2770,6 +2818,25 @@ fn the_inputs_a_person_actually_types_are_read_or_refused_plainly() {
     let (o, _, _) = run(&ledger, &["add", "short", "--prob", "0.6"]);
     let (o, e, ok) = run(&ledger, &["resolve", &id(&o), "n"]);
     assert!(ok && o.contains("resolved FALSE"), "{o}{e}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// `ana resolve <id> --value nan` said "resolved value NaN" and wrote `null`, which is no answer:
+/// the claim stood open again, and what had been said was gone.
+#[test]
+fn an_answer_that_is_no_number_is_refused_and_not_lost() {
+    let dir = workdir("nan");
+    let ledger = dir.join("l.json");
+    let (o, e, ok) = run(&ledger, &["add", "rows", "--interval", "1..5"]);
+    assert!(ok, "{o}{e}");
+    let id = o.split(['[', ']']).nth(1).unwrap().to_string();
+    for value in ["nan", "inf", "1e400"] {
+        let (o, e, ok) = run(&ledger, &["resolve", &id, "--value", value]);
+        assert!(!ok && !o.contains("resolved"), "{value}: {o}{e}");
+        assert!(e.contains("not a number"), "{value}: {e}");
+    }
+    let (o, e, ok) = run(&ledger, &["resolve", &id, "--value", "3"]);
+    assert!(ok && o.contains("caught it"), "{o}{e}");
     let _ = fs::remove_dir_all(&dir);
 }
 

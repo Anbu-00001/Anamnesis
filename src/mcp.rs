@@ -310,19 +310,13 @@ fn tool_predict(args: &Value, ledger: &Path, who: Option<&str>) -> ToolResult {
             },
         )
     } else if let Some(iv) = args.get("interval").and_then(Value::as_str) {
-        let (low, high) = parse_interval(iv)?;
         let level = args.get("level").and_then(Value::as_f64).unwrap_or(0.80);
-        if !(level > 0.0 && level < 1.0) {
-            return Err(format!(
-                "level must be strictly between 0 and 1, got {level}"
-            ));
-        }
         (
             ClaimKind::Numeric,
             Forecast {
                 at: now,
                 prob: None,
-                interval: Some(NumericForecast { low, high, level }),
+                interval: Some(NumericForecast::parse(iv, level)?),
                 because: compose_reasoning(because, reference_class, None),
             },
         )
@@ -594,28 +588,26 @@ fn tool_update(args: &Value, ledger: &Path) -> ToolResult {
                 .get("interval")
                 .and_then(Value::as_str)
                 .ok_or("this is a numeric claim; revise it with `interval` \"LOW..HIGH\"")?;
-            let (low, high) = parse_interval(iv)?;
-            let lvl = args
+            let level = args
                 .get("level")
                 .and_then(Value::as_f64)
                 .or_else(|| led.claims[idx].current_interval().map(|i| i.level))
                 .unwrap_or(0.80);
-            if !(0.0..1.0).contains(&lvl) {
-                return Err(format!("level must be between 0 and 1, got {lvl}"));
-            }
+            let interval = NumericForecast::parse(iv, level)?;
             (
                 Forecast {
                     at: now,
                     prob: None,
-                    interval: Some(NumericForecast {
-                        low,
-                        high,
-                        level: lvl,
-                    }),
+                    interval: Some(interval),
                     because: because.map(str::to_string),
                 },
-                format!("[{low}, {high}] @ {:.0}%", lvl * 100.0),
-                json!({ "low": low, "high": high, "level": lvl }),
+                format!(
+                    "[{}, {}] @ {:.0}%",
+                    interval.low,
+                    interval.high,
+                    level * 100.0
+                ),
+                json!(interval),
             )
         }
     };
@@ -959,27 +951,6 @@ fn tool_list(args: &Value, ledger: &Path) -> ToolResult {
     ))
 }
 
-fn parse_interval(s: &str) -> Result<(f64, f64), String> {
-    let (lo, hi) = s
-        .split_once("..")
-        .ok_or_else(|| format!("interval must look like LOW..HIGH, got '{s}'"))?;
-    let lo: f64 = lo
-        .trim()
-        .parse()
-        .map_err(|_| format!("bad interval low '{lo}'"))?;
-    let hi: f64 = hi
-        .trim()
-        .parse()
-        .map_err(|_| format!("bad interval high '{hi}'"))?;
-    if !lo.is_finite() || !hi.is_finite() {
-        return Err("interval bounds must be finite".into());
-    }
-    if lo > hi {
-        return Err(format!("interval low must be ≤ high ({lo} > {hi})"));
-    }
-    Ok((lo, hi))
-}
-
 fn parse_date(s: &str) -> Result<NaiveDate, String> {
     NaiveDate::parse_from_str(s, "%Y-%m-%d")
         .map_err(|_| format!("could not parse date '{s}' (expected YYYY-MM-DD)"))
@@ -1142,12 +1113,5 @@ mod tests {
         assert_eq!(sanitize_who("Claude Code"), "claude-code");
         assert_eq!(sanitize_who("  "), "unknown");
         assert_eq!(sanitize_who("a/b:c"), "a-b-c");
-    }
-
-    #[test]
-    fn parse_interval_roundtrips() {
-        assert_eq!(parse_interval("2..6").unwrap(), (2.0, 6.0));
-        assert!(parse_interval("6..2").is_err());
-        assert!(parse_interval("nope").is_err());
     }
 }

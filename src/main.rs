@@ -1029,35 +1029,6 @@ fn check_prob(p: f64) -> Result<(), String> {
     }
 }
 
-fn check_level(l: f64) -> Result<(), String> {
-    if l > 0.0 && l < 1.0 {
-        Ok(())
-    } else {
-        Err(format!("level must be strictly between 0 and 1, got {l}"))
-    }
-}
-
-fn parse_interval(s: &str) -> Result<(f64, f64), String> {
-    let (lo, hi) = s
-        .split_once("..")
-        .ok_or_else(|| format!("interval must look like LOW..HIGH, got '{s}'"))?;
-    let lo: f64 = lo
-        .trim()
-        .parse()
-        .map_err(|_| format!("bad interval low '{lo}'"))?;
-    let hi: f64 = hi
-        .trim()
-        .parse()
-        .map_err(|_| format!("bad interval high '{hi}'"))?;
-    if !lo.is_finite() || !hi.is_finite() {
-        return Err("interval bounds must be finite".into());
-    }
-    if lo > hi {
-        return Err(format!("interval low must be ≤ high ({lo} > {hi})"));
-    }
-    Ok((lo, hi))
-}
-
 /// `ana trial start|status`. Neither prints the schedule or today's arm: an agent may be
 /// the one running it, and the model is never told which week is which.
 fn cmd_trial(
@@ -1255,27 +1226,19 @@ fn run(cli: Cli) -> Result<(), String> {
                         },
                     )
                 }
-                (None, Some(iv)) => {
-                    check_level(*level)?;
-                    let (low, high) = parse_interval(iv)?;
-                    (
-                        ClaimKind::Numeric,
-                        Forecast {
-                            at: now,
-                            prob: None,
-                            interval: Some(NumericForecast {
-                                low,
-                                high,
-                                level: *level,
-                            }),
-                            because: compose_reasoning(
-                                because.as_deref(),
-                                reference_class.as_deref(),
-                                None,
-                            ),
-                        },
-                    )
-                }
+                (None, Some(iv)) => (
+                    ClaimKind::Numeric,
+                    Forecast {
+                        at: now,
+                        prob: None,
+                        interval: Some(NumericForecast::parse(iv, *level)?),
+                        because: compose_reasoning(
+                            because.as_deref(),
+                            reference_class.as_deref(),
+                            None,
+                        ),
+                    },
+                ),
                 (None, None) => {
                     return Err("give --prob 0.7 (binary) or --interval 120..180 (numeric)".into())
                 }
@@ -1382,23 +1345,18 @@ fn run(cli: Cli) -> Result<(), String> {
                     if prob.is_some() {
                         return Err("this is a numeric claim; use --interval, not --prob".into());
                     }
-                    let (low, high) = parse_interval(iv)?;
-                    let lvl = level
+                    let level = level
                         .or_else(|| ledger.claims[idx].current_interval().map(|i| i.level))
                         .unwrap_or(0.80);
-                    check_level(lvl)?;
+                    let iv = NumericForecast::parse(iv, level)?;
                     (
                         Forecast {
                             at: now,
                             prob: None,
-                            interval: Some(NumericForecast {
-                                low,
-                                high,
-                                level: lvl,
-                            }),
+                            interval: Some(iv),
                             because: because.clone(),
                         },
-                        format!("[{low}, {high}] @ {:.0}%", lvl * 100.0),
+                        format!("[{}, {}] @ {:.0}%", iv.low, iv.high, level * 100.0),
                     )
                 }
             };
