@@ -324,6 +324,8 @@ fn an_engine_that_lies_in_the_project_is_never_started() {
         "home/.anamnesis/bin",
         "bare/.cargo/bin",
         "bare/.git", // a home folder can be a repository
+        "tools/bin",
+        "tools/notes",
         "nobody",
     ] {
         fs::create_dir_all(at(dir)).unwrap();
@@ -337,6 +339,7 @@ fn an_engine_that_lies_in_the_project_is_never_started() {
     }
     symlink(ANA, at("home/.anamnesis/bin/ana")).unwrap();
     symlink(ANA, at("bare/.cargo/bin/ana")).unwrap();
+    symlink(ANA, at("tools/bin/ana")).unwrap();
     symlink(at("work"), at("alias")).unwrap();
     let version = env!("CARGO_PKG_VERSION");
     let (work, loose) = (at("work"), at("loose"));
@@ -349,6 +352,7 @@ fn an_engine_that_lies_in_the_project_is_never_started() {
             (work.clone(), None, venv(&at("alias"))), // the same folder by another name
             (loose.clone(), None, venv(&loose)),      // no repository
             (s.dir.clone(), Some(loose.as_path()), venv(&loose)),
+            (s.dir.clone(), Some(work.join("src").as_path()), venv(&work)),
         ] {
             let (out, _) = launched(&s, script, &cwd, project, &at("home"), &path);
             assert!(!mark.exists(), "{script} in {cwd:?} started {path}/ana");
@@ -365,14 +369,77 @@ fn an_engine_that_lies_in_the_project_is_never_started() {
             format!("{out}{err}").contains("inside the project"),
             "{out}{err}"
         );
-        // Everything lies inside the home folder, and there the engine is the user's own. The
-        // first on `PATH` is the one that counts, as it is for a shell.
-        let bin = format!("{}:{}", at("bare/.cargo/bin").display(), venv(&loose));
-        for cwd in [at("bare"), s.dir.clone()] {
-            let (out, err) = launched(&s, script, &cwd, None, &at("bare"), &bin);
+        // Everything lies inside the home folder, and there the engine is the user's own. Without a
+        // repository the project is the session's folder and no more. A path as Windows writes it
+        // has no folder above it that this could go on to.
+        let windows = Path::new(r"C:\Users\a\project");
+        for (cwd, project, home, bin) in [
+            ("bare", None, "bare", "bare/.cargo/bin"),
+            (".", None, "bare", "bare/.cargo/bin"),
+            ("tools/notes", None, "nobody", "tools/bin"),
+            ("nobody", Some(windows), "nobody", "tools/bin"),
+        ] {
+            let bin = at(bin).display().to_string();
+            let (out, err) = launched(&s, script, &at(cwd), project, &at(home), &bin);
             assert!(out.contains(version), "{script} in {cwd:?}: {out}{err}");
-            assert!(!mark.exists(), "{script} in {cwd:?} went on to the next");
         }
+    }
+    let _ = fs::remove_dir_all(&s.dir);
+}
+
+/// An old engine that comes first on `PATH` does not hide a newer one behind it, nor does another
+/// program that is called `ana` too. The same folder can be on `PATH` a dozen times, and each start
+/// for a version costs time before every tool call.
+#[cfg(unix)]
+#[test]
+fn the_newest_engine_on_path_is_started_wherever_it_stands() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let s = setup("newest");
+    let at = |p: &str| s.dir.join(p);
+    let asked = at("asked");
+    for (dir, says) in [("old", "ana 0.3.0"), ("mute", "")] {
+        fs::create_dir_all(at(dir)).unwrap();
+        // It would swallow the rest of the list, if that were what it could read.
+        let text = format!(
+            "#!/bin/sh\ncat > /dev/null\necho {dir} >> '{}'\necho '{says}'\n",
+            asked.display()
+        );
+        fs::write(at(dir).join("ana"), text).unwrap();
+        let may_run = fs::Permissions::from_mode(0o755);
+        fs::set_permissions(at(dir).join("ana"), may_run).unwrap();
+    }
+    fs::create_dir_all(at("new")).unwrap();
+    symlink(ANA, at("new/ana")).unwrap();
+    let path = |dirs: &[&str]| {
+        let dirs: Vec<String> = dirs.iter().map(|d| at(d).display().to_string()).collect();
+        dirs.join(":")
+    };
+    let version = env!("CARGO_PKG_VERSION");
+    for script in ["hooks/session-start.sh", "mcp-server.sh"] {
+        for dirs in [
+            &["new", "old", "mute"][..],
+            &["old", "new"],
+            &["mute", "new"],
+            &["old", "mute", "old", "old", "new", "mute"],
+        ] {
+            let _ = fs::remove_file(&asked);
+            let home = at("home");
+            let (out, err) = launched(&s, script, &s.dir, None, &home, &path(dirs));
+            assert!(out.contains(version), "{script}, {dirs:?}: {out}{err}");
+            let asked = fs::read_to_string(&asked).unwrap();
+            for one in ["old", "mute"] {
+                let times = asked.lines().filter(|l| *l == one).count();
+                let stands = usize::from(dirs.contains(&one));
+                assert_eq!(times, stands, "{script}, {dirs:?}");
+            }
+        }
+        // A program that has no version is no engine, also where there is no other.
+        let _ = fs::remove_file(&asked);
+        let (home, only) = (at("nobody"), path(&["mute"]));
+        let (out, err) = launched(&s, script, &s.dir, None, &home, &only);
+        let said = format!("{out}{err}");
+        assert!(said.contains("engine was found"), "{script}: {said}");
+        assert_eq!(fs::read_to_string(&asked).unwrap(), "mute\n", "{script}");
     }
     let _ = fs::remove_dir_all(&s.dir);
 }
