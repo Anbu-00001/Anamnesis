@@ -129,13 +129,17 @@ def edit_turns(events, kinds=("edit",), how=ended):
         known = [r for r in after if how(r)]
         in_turn = [r for r in after if r.get("prompt") == prompt]
         known_in_turn = [r for r in in_turn if how(r)]
+        failed = how(known[0]) == "fail" if known else None
+        # A run in the background has no end to show, so it hides nothing.
+        hidden = bool(after) and not how(after[0]) and after[0].get("graded") != "background"
         green = next((r for r in known if how(r) == "pass"), None)
         turns.append({
             "session": session,
             "prompt": prompt,
             "repo": repo,
             "at": t,
-            "failed": how(known[0]) == "fail" if known else None,
+            "failed": failed,
+            "failed_if_unread": True if hidden else failed,
             "later_run": bool(after),
             "first_read": bool(known) and known[0] is after[0],
             "ended_green": bool(known_in_turn) and how(known_in_turn[-1]) == "pass",
@@ -186,8 +190,8 @@ def e_value(ds):
     )
 
 
-def rate_of(turns):
-    known = [t["failed"] for t in turns if t["failed"] is not None]
+def rate_of(turns, key="failed"):
+    known = [t[key] for t in turns if t[key] is not None]
     return sum(known) / len(known) if known else None
 
 
@@ -256,6 +260,7 @@ def analyse(trial, events, today):
             # Does the answer rest on how the ends were read? Exploratory.
             "rate_runner_only": rate_of(runner_only[i]),
             "rate_first_read": rate_of([t for t in turns if t["first_read"]]),
+            "rate_unread_failed": rate_of(turns, "failed_if_unread"),
             "runs": [r for r in runs if is_test_run(r)],
         })
     ds, dropped = differences(trial, rows, "rate")
@@ -318,7 +323,8 @@ def report(trial, events, today, out=sys.stdout):
     p(f"Mean difference, OFF minus ON, over {len(ds)} pair(s): {mean:+.3f} "
       "(positive means more handoff failures without the tool)")
     for key, what in (("rate_runner_only", "runs of which only `ana run`'s own words were visible left out"),
-                      ("rate_first_read", "only turns whose very first later run could be read")):
+                      ("rate_first_read", "only turns whose very first later run could be read"),
+                      ("rate_unread_failed", "a first later run that could not be read taken as a failure")):
         alt, _ = differences(trial, rows, key)
         p(f"  the same, {what} (exploratory): "
           + (f"{statistics.fmean(alt):+.3f} over {len(alt)} pair(s)" if alt else "no pair"))
@@ -445,6 +451,12 @@ def selftest_reading(trial):
     # The first run that can be read decides, and the report can leave such turns out.
     late = week_1(unread, piped("fail"), piped("pass"))
     assert late["rate"] == 1.0 and late["rate_first_read"] is None and late["runs_per_turn"] == 3.0, late
+    # An unread first run may be a failure that was being looked at: one reading says it was.
+    assert late["rate_unread_failed"] == 1.0 and week_1()["rate_unread_failed"] is None
+    hidden = week_1(unread, piped("pass"))
+    assert (hidden["rate"], hidden["rate_unread_failed"]) == (0.0, 1.0), hidden
+    assert week_1({"graded": "background"}, piped("pass"))["rate_unread_failed"] == 0.0
+    assert week_1(piped("pass"), unread)["rate_unread_failed"] == 0.0
     # Never read is not the same as never run.
     blind, idle = week_1(unread, unread), week_1()
     assert (blind["rate"], blind["unread"], blind["no_later_run"]) == (None, 1, 0), blind

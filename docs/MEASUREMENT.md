@@ -407,14 +407,36 @@ written itself. What changes:
 - **Rule 1, which runs count.** An `ana run` of something that is no known test runner, a
   project's own script say (`runner: other`), is left out in both arms. Run bare, the same script
   leaves no line, so counting it would give ON weeks a kind of run OFF weeks cannot have.
+  A command held in a variable (`C="pytest -q"; ana run $ID -- $C`) is read by the variable's
+  value. Without that, one in eight test runs through `ana run` looked like such a script.
 - **Rule 4** takes its 90% over all run lines, and rule 5's count of `ana` calls does too. Over
   graded lines both would have been empty.
 - **The report opens with what the log can say:** test runs whose end is known, per arm and form,
   and why the others' are not. Below half in either arm it says in capitals that the log is to be
   repaired before anything else is read.
-- **Two more readings, exploratory:** without the runs of which only `ana run`'s own words were
-  visible, which an OFF week seldom has, and with only those turns whose first later run could be
-  read.
+- **Three more readings, exploratory:** without the runs of which only `ana run`'s own words were
+  visible, which an OFF week seldom has; with only those turns whose first later run could be
+  read; and with a first later run that could not be read taken as a failure.
+
+**How good the reader is, checked by reading.** Not by a person: the model that wrote it and two
+smaller ones labelled recorded runs separately, without its answers, and the few differences were
+settled on the full output. The first 130 runs found 3 wrong answers in 92, and led to changes.
+Then 120 others, set aside before the changes and not looked at while they were made:
+
+| form | runs | says pass or fail | wrong | says unknown |
+|---|---|---|---|---|
+| `ana run` | 60 | 52 | 0 | 8 |
+| bare, piped | 54 | 32 | 0 | 22 |
+| bare, not piped | 6 | 4 | 0 | 2 |
+
+None wrong in 88 still allows for about 3 in 100 (exact 95% bound). **What it cannot read is not
+a random part.** In piped bare runs of both samples it had no answer for 26 of the 43 failures the
+labellers could tell, and for 3 of the 44 passes, because an agent that looks at a failure prints
+the details and leaves out the totals. So a share of failures over all runs comes out too low, and
+lower for bare runs. The outcome is less exposed: it takes the first run after an edit, which is
+seldom such a second look. Replayed over the old transcripts, 127 of 147 first bare runs could be
+read and 137 of 154 first `ana run`s, and of the rest only 3 and 1 showed a failure's details. The
+third reading above is there in case that changes.
 
 Rules 2, 3 and 6, the pairs, the draw and the power figures stand. What is weaker than an exit
 status: a program can print any line it likes. `| head -5` can cut off a failure that came after

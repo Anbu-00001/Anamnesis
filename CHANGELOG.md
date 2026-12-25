@@ -16,6 +16,9 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   run, a piped one and one through `ana run`, and it never settles a claim. The formats are
   checked against 227 captured runs of cargo, pytest, unittest, node, npm, vitest, jest, mocha,
   go, make, ctest, dart, flutter and gradle (`src/seen.rs`, `tests/runner_output.rs`).
+  Against 120 recorded runs set aside for the check, none of its 88 answers was wrong. The rest
+  it calls `unknown`, and in piped bare runs those are mostly failures looked at in detail, so a
+  share of failures over all runs is too low (MEASUREMENT.md, note of 2026-12-25).
 - **A run held in a variable was logged without its runner, or not at all.** `C="pytest -q"; ana
   run $ID -- $C` was an `ana run` of something unknown, which the trial leaves out, and so were
   one in eight of the test runs through `ana run`. `C="env A=1 python -m pytest"` by itself
