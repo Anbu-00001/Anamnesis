@@ -164,7 +164,7 @@ pub fn serve(ledger: PathBuf) -> io::Result<()> {
             }
         }
 
-        let resp = match method {
+        let mut resp = match method {
             // Modern era: no handshake, one discovery call. Servers MUST implement it.
             "server/discover" => discover(id, crate::trial::speaks(&ledger)),
             "initialize" => initialize(&req, id, crate::trial::speaks(&ledger)),
@@ -175,9 +175,28 @@ pub fn serve(ledger: PathBuf) -> io::Result<()> {
             "tools/call" => tools_call(&req, id, &ledger, who.as_deref()),
             other => rpc_error(id, -32601, &format!("method not found: {other}")),
         };
+        if meta_protocol_version(&req).is_some() {
+            if let Some(result) = resp.get_mut("result") {
+                modern_fields(method, result);
+            }
+        }
         send(&mut out, &resp)?;
     }
     Ok(())
+}
+
+/// What revision 2026-07-28 asks of a result: that it says it is complete, and, of the two here that
+/// a client may keep, how long (`ttlMs`) and for whom (`cacheScope`). The tools are the same for
+/// everyone for as long as this program runs. The instructions in `server/discover` are not: they
+/// are silent in a trial's OFF week.
+fn modern_fields(method: &str, result: &mut Value) {
+    result["resultType"] = json!("complete");
+    let keep = match method {
+        "tools/list" => (300_000, "public"),
+        "server/discover" => (0, "private"),
+        _ => return,
+    };
+    (result["ttlMs"], result["cacheScope"]) = (json!(keep.0), json!(keep.1));
 }
 
 fn send(out: &mut impl Write, v: &Value) -> io::Result<()> {
@@ -731,10 +750,9 @@ fn tool_calibration(args: &Value, ledger: &Path) -> ToolResult {
     let bins = args.get("bins").and_then(Value::as_u64).unwrap_or(10) as usize;
     let led = store::load(ledger).map_err(|e| e.to_string())?;
     let today = Utc::now().date_naive();
-    let text = report::render(&led, tag, bins, today);
-    let structured: Value =
-        serde_json::from_str(&report::render_json(&led, tag, bins, today)).unwrap_or(Value::Null);
-    Ok((text, Some(structured)))
+    let data = report::ReportData::compute(&led, tag, bins, today);
+    let structured = serde_json::to_value(&data).unwrap_or(Value::Null);
+    Ok((report::render_data(&data), Some(structured)))
 }
 
 /// Load the ledger and ask [`report::earned_recalibration`] — the single source of
@@ -1098,6 +1116,33 @@ mod tests {
             .filter_map(Value::as_str)
             .collect();
         assert!(required.contains(&"by"), "predict must require `by`");
+    }
+
+    /// The report was computed twice for one reply, and its numbers were written out and read back
+    /// on the way, by which some of them lost their last digit.
+    #[test]
+    fn the_calibration_tool_replies_with_the_report_itself() {
+        let claims: Vec<Value> = (0..40)
+            .map(|i| {
+                json!({
+                    "id": format!("c{i:02}"), "statement": "s", "tags": [], "kind": "binary",
+                    "created_at": "2025-06-01T00:00:00Z", "resolve_by": "2025-06-02",
+                    "forecasts": [{"at": "2025-06-01T00:00:00Z", "prob": f64::from(i * 7 % 40) / 41.0}],
+                    "resolution": {"at": "2025-06-02T00:00:00Z",
+                                   "outcome": if i % 3 == 0 { "true" } else { "false" }}
+                })
+            })
+            .collect();
+        let path = std::env::temp_dir().join(format!("ana_mcp_report_{}.json", std::process::id()));
+        std::fs::write(&path, json!({ "claims": claims }).to_string()).unwrap();
+        let (text, structured) = tool_calibration(&json!({ "bins": 7 }), &path).unwrap();
+        let led = store::load(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+
+        let today = Utc::now().date_naive();
+        let data = report::ReportData::compute(&led, None, 7, today);
+        assert_eq!(structured, serde_json::to_value(&data).ok());
+        assert_eq!(text, report::render(&led, None, 7, today));
     }
 
     #[test]

@@ -270,7 +270,8 @@ legacy handshake:
 - **Modern**: `2026-07-28` — no `initialize`, per-request `_meta` carrying the
   protocol version and client info, and `server/discover` (which servers MUST
   implement). An unsupported version returns `UnsupportedProtocolVersionError`,
-  code `-32022`, listing what is supported.
+  code `-32022`, listing what is supported. Results carry `resultType`, and those of
+  `tools/list` and `server/discover` the caching hints `ttlMs` and `cacheScope`.
 - **Legacy**: `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05` via
   `initialize`. A version outside that list negotiates down to the newest
   supported one rather than being echoed back.

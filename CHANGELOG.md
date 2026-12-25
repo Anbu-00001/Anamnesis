@@ -138,6 +138,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **The report called a claim due today overdue, and never one that gave no date.** The Stop hook
   goes by the day after the due date, and gives a claim without `--by` the 1 to 7 days its kind
   allows. The report, its card and its JSON now count the same way.
+- The MCP `calibration` tool computed the report twice for each reply, and some of its numbers lost
+  their last digit on the way. It takes half the time now (0.16 s instead of 0.33 s at 4,000 claims).
+- Results for an MCP client of revision 2026-07-28 say `resultType`, and those of `tools/list` and
+  `server/discover` carry the caching hints that the revision requires. Older clients see no change.
 - Test runs by `node --import tsx --test`, or with any other switch before `--test`, left no line
   in the outcome log, and the reminder to pin a run did not see them. Neither did mocha's. The
   log's `repo` was empty after `cd ..`, and named the wrong one after `cd ~/other` and `cd $DIR`. The

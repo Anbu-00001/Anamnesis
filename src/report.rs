@@ -1510,7 +1510,12 @@ fn gap_gloss(gap: f64, v: Verdict) -> String {
 
 /// Render the full human-readable report.
 pub fn render(ledger: &Ledger, tag_filter: Option<&str>, bins: usize, today: NaiveDate) -> String {
-    let d = ReportData::compute(ledger, tag_filter, bins, today);
+    render_data(&ReportData::compute(ledger, tag_filter, bins, today))
+}
+
+/// The same from data that is computed already. Over MCP the text and the JSON go out together, and
+/// computing is nearly all the work.
+pub fn render_data(d: &ReportData) -> String {
     let mut out = String::new();
 
     let title = match &d.tag {
@@ -1640,11 +1645,11 @@ pub fn render(ledger: &Ledger, tag_filter: Option<&str>, bins: usize, today: Nai
             "\n  VERDICT          {}",
             d.verdict.label().to_uppercase()
         );
-        if let Some(note) = sensitivity_note(&d) {
+        if let Some(note) = sensitivity_note(d) {
             let _ = writeln!(out, "                   {note}.");
         }
         if d.verdict == Verdict::InsufficientData {
-            if let Some(note) = pending_due_note(&d) {
+            if let Some(note) = pending_due_note(d) {
                 let _ = writeln!(out, "                   {note}.");
             }
         }
@@ -1731,7 +1736,7 @@ pub fn render(ledger: &Ledger, tag_filter: Option<&str>, bins: usize, today: Nai
                     out,
                     "  Base rate        {base:.3}   (fraction of your claims that came true){ci}"
                 );
-                if let Some(note) = easy_note(&d) {
+                if let Some(note) = easy_note(d) {
                     let _ = writeln!(out, "  Easy calls       {note}");
                 }
             }
@@ -1953,12 +1958,12 @@ pub fn render(ledger: &Ledger, tag_filter: Option<&str>, bins: usize, today: Nai
             // cannot establish that it is real. When they disagree, say which is which
             // rather than letting the quiet one speak for both.
             if d.resolved_binary > 0 && d.verdict == Verdict::NoEvidenceOfMiscalibration {
-                let notable = mcb_ratio(&d).is_some_and(|r| r >= MCB_RATIO_NOTABLE);
+                let notable = mcb_ratio(d).is_some_and(|r| r >= MCB_RATIO_NOTABLE);
                 if notable {
                     let _ = writeln!(
                     out,
                     "                   but your calibration error is {:.2}x its noise floor. the two checks disagree, and they fail in opposite directions:",
-                    mcb_ratio(&d).unwrap_or(1.0)
+                    mcb_ratio(d).unwrap_or(1.0)
                 );
                     let _ = writeln!(
                     out,

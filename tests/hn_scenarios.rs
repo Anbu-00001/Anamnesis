@@ -822,6 +822,57 @@ fn mcp_negotiates_versions_and_implements_discover() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// What revision 2026-07-28 asks of results (server/tools and server/utilities/caching): each says
+/// that it is complete, and the two that a client may keep say for how long and for whom. Only
+/// `server/discover` said the first, and nothing said the second.
+#[test]
+fn a_modern_client_gets_the_fields_its_revision_asks_for() {
+    let dir = workdir("mcpfields");
+    let ledger = dir.join("ledger.json");
+    let ask = |meta: &str| {
+        let requests = [
+            format!(r#"{{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{{{meta}}}}}"#),
+            format!(
+                r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"list"{}{meta}}}}}"#,
+                if meta.is_empty() { "" } else { "," }
+            ),
+            format!(
+                r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"void"{}{meta}}}}}"#,
+                if meta.is_empty() { "" } else { "," }
+            ),
+            format!(r#"{{"jsonrpc":"2.0","id":4,"method":"server/discover","params":{{{meta}}}}}"#),
+        ];
+        let requests: Vec<&str> = requests.iter().map(String::as_str).collect();
+        mcp(&ledger, &requests, &[])
+    };
+
+    let modern = ask(r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}"#);
+    assert_eq!(modern.len(), 4);
+    for r in &modern {
+        assert_eq!(r["result"]["resultType"], "complete", "{r}");
+    }
+    let hints = |r: &serde_json::Value| {
+        (
+            r["result"]["ttlMs"].as_u64(),
+            r["result"]["cacheScope"].as_str().map(str::to_string),
+        )
+    };
+    // The tools are those of the program. What `server/discover` tells an agent changes with the
+    // weeks of a trial, so it is not to be kept.
+    assert_eq!(hints(&modern[0]), (Some(300_000), Some("public".into())));
+    assert_eq!(hints(&modern[1]), (None, None));
+    assert_eq!(modern[2]["result"]["isError"], true);
+    assert_eq!(hints(&modern[3]), (Some(0), Some("private".into())));
+
+    // A client of an older revision is sent what it was sent before.
+    for r in &ask("")[..3] {
+        assert!(r["result"].is_object(), "{r}");
+        assert!(r["result"]["resultType"].is_null(), "{r}");
+        assert_eq!(hints(r), (None, None), "{r}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// The server tagged every prediction `who:claude`, whoever was actually
 /// connected — which quietly corrupts any per-client comparison in the ledger.
 #[test]
