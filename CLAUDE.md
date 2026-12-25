@@ -71,7 +71,7 @@ not the same as knowing how sure to be (calibration).** The report shows both.
   Ville still bounds. Gaps can only *lower* the e-value, never invent an alarm.
 - [src/hook.rs](src/hook.rs) — `ana hook <session-start|user-prompt|post-tool|stop>`.
   The Claude Code hooks, in the binary: one code path, no `jq`, and the wording
-  comes from `report::verdict` so the hooks cannot disagree with the report. The
+  comes from `report::verdict_from` so the hooks cannot disagree with the report. The
   post-tool hooks auto-resolve `kind:tests-pass` claims **from a plain test run's exit
   status**, recording `resolved_by: "auto"` — the part of a self-graded ledger that
   does not rest on the agent's word. Claude Code sends no status: success is
@@ -83,7 +83,8 @@ not the same as knowing how sure to be (calibration).** The report shows both.
   **micro-randomized trial**: `checkpoint_drawn` hashes (session, prompt number) to a
   1-in-N draw and `checkpoints.jsonl` logs every draw (never the prompt), so
   `validation/effect_report.py` can test whether it changes anything (`docs/MEASUREMENT.md`,
-  addendum 3). Don't turn it back into a fixed period: that removes the only comparison. Every hook's first line names the engine that
+  addendum 3). Its one confirmatory reading, 2026-12-06, found no effect (p = 0.62). Don't
+  turn it back into a fixed period: that removes the only comparison. Every hook's first line names the engine that
   wrote it (`(ana X.Y.Z)`), and both launchers (`plugin/hooks/_run.sh`,
   `plugin/mcp-server.sh`) run the newest engine available rather than the first on
   `PATH` — an older `ana` earlier on `PATH` once made every hook on a machine run
@@ -204,9 +205,13 @@ not the same as knowing how sure to be (calibration).** The report shows both.
    headline is CORP (`scoring::corp_brier`: `MCB − DSC + UNC == Brier`). The older
    exact-value grouping (`f64::to_bits`) survives only as a deprecated alias, and
    `decomposition_identity_holds_exactly` still asserts `REL−RES+UNC == Brier`.
-4. **A ledger with unscorable numbers or unsafe ids is refused at load**
-   (`store::validate`): a probability outside 0..1, an interval with low above high or a
-   level outside (0,1), or an id that is not letters, digits, `.`, `_` and `-` (at most 64).
+4. **A ledger with unscorable numbers or unsafe ids is refused at load, and never written**
+   (`store::validate`, asked by `load` and by `save`): a probability outside 0..1, an interval
+   that `NumericForecast::check` refuses, a value or stake that is no finite number, or an id
+   that is not letters, digits, `.`, `_` and `-` (at most 64). MCP `update` once wrote a level
+   of 0, and nothing could open that ledger again. What may be typed is one rule for the command
+   line and the MCP server: `NumericForecast::parse`, `Outcome::from_word`,
+   `evidence::check_deadline`.
    Scoring bad numbers does not fail — it silently produced a confident verdict from a
    probability of 1.7 — and every message names a claim by its id, so a hostile id would
    reach an agent through every one of them.
@@ -230,7 +235,7 @@ not the same as knowing how sure to be (calibration).** The report shows both.
    95th percentile, crossing it is what a calibrated forecaster does one look in
    twenty. So the report prints the **ratio**, not a crossing, and reserves prose
    for `MCB_RATIO_NOTABLE`. This defect has arrived three times by three routes.
-9. **One verdict** (`report::verdict`). The plain report, the cat, the badge, the
+9. **One verdict** (`report::verdict_from`). The plain report, the cat, the badge, the
    card, `--json`, the MCP `calibration` tool and the hooks all read it. They used
    to each key off the confidence gap, in which over- and under-confidence cancel:
    a ledger with a −0.520 Brier skill had a gap of −1e-15 and was announced as
@@ -373,8 +378,8 @@ A 2023–2026 literature review drives the design:
   2303.11366): an agent that reflects on a failure and keeps the reflection does better
   on its next attempt at the same task. It is not a calibration result, and the paper
   itself discusses false-positive self-tests as a failure mode, which is why exit-status
-  grading matters. The every-7th-prompt injection is inspired by this; nothing here
-  measures that it works.
+  grading matters. The checkpoint on one prompt in 7 is inspired by this; the one reading
+  of it found no effect.
 - **Training rewards confident guessing** (OpenAI 2025): models are pushed toward
   overconfidence, so an external instrument is the counter-pressure. Whether
   token-probability or *verbalized* confidence calibrates better is not settled: the

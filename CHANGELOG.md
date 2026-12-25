@@ -150,6 +150,11 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Changed
 
+- MEASUREMENT.md records the confirmatory reading of the checkpoint experiment, 2026-12-06: no
+  effect found (mean Brier 0.120 with the checkpoint, 0.133 without, p = 0.62). Corrected in the
+  documents: SECURITY.md said that releases carry no build attestation (they do since 0.6.0),
+  METHODS.md gave the horizon of a claim without a date as 30 days (it is 1 to 7), and README
+  gave the wrong crate name for uninstalling.
 - `ana trial start` refuses a start before Monday 2027-01-18 (it was 2027-01-04). The trial was
   postponed before any data, until its outcome log has been seen to work.
 

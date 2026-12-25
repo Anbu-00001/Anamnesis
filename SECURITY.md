@@ -48,8 +48,11 @@ Only the latest release gets fixes.
   not trust.
 - **The checksum protects against corruption, not a compromised release.**
   `install-ana.sh` verifies the binary against `sha256.sum` from the same release. It
-  fails closed if that file is missing or does not match. Release attestation is not
-  set up yet, so there is no independent proof a binary came from the workflow.
+  fails closed if that file is missing or does not match. From 0.6.0 on, each released file
+  also has a GitHub build attestation, which says that this repository's release workflow
+  built it. The installer checks that too where a signed-in GitHub CLI has the
+  `gh attestation` command, and otherwise prints the command to run. It does not vouch for
+  what went into the workflow.
 - **The ledger is private on Unix, not encrypted.** It is a plain JSON file holding your
   claims and your reasoning, written readable by its owner alone (0600, in a 0700 directory
   when `ana` creates it; a directory that already exists is left as it was). On Windows

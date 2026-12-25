@@ -92,7 +92,7 @@ fi
 echo "✓ sha256 verified"
 
 # Provenance. The checksum comes from the same release as the binary, so it proves the
-# download is intact, not who built it. From 0.5.0 every release file carries a GitHub
+# download is intact, not who built it. From 0.6.0 every release file carries a GitHub
 # build attestation tying it to this repository's release workflow. With the GitHub CLI
 # signed in, it is checked and a failure stops the install; without it, the command to
 # check it by hand is printed.

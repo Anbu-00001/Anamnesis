@@ -53,7 +53,8 @@ scripts printed it into every session, and kept doing so against a 0.4.0 engine.
 ## Generated content is generated, not written
 
 Two things in the repo are produced by scripts and must never be edited by hand.
-CI fails if either is stale.
+CI fails if the examples are stale. It does not rebuild the recording, so run that
+script yourself when a change shows in it.
 
 ```bash
 ./scripts/regen-examples.sh   # the example output inside README.md, between

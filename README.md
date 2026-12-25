@@ -37,6 +37,9 @@ cargo install anamnesis-diary --locked
 # or from source
 cargo install --git https://github.com/Anbu-00001/Anamnesis --locked
 
+# or from a checkout of this repository
+cargo install --path . --locked
+
 # or a prebuilt binary for Linux, macOS, or Windows under Git Bash
 bash <(curl -fsSL https://raw.githubusercontent.com/Anbu-00001/Anamnesis/main/plugin/install-ana.sh)
 export PATH="$HOME/.anamnesis/bin:$PATH"
@@ -146,8 +149,8 @@ and `list` to any MCP client. Details: [docs/AGENTS.md](docs/AGENTS.md) and
 - **What a model sees:** the hooks' short context lines. Any claim text in them goes out
   as one bounded line, labelled as stored data. Nothing is said in a trial's OFF week.
 - **Removing it:** remove the plugin in Claude Code's `/plugin` menu, then run
-  `cargo uninstall anamnesis` or delete `~/.anamnesis/bin`. Your ledgers stay until you
-  delete them.
+  `cargo uninstall anamnesis-diary` or delete `~/.anamnesis/bin`. Your ledgers stay until
+  you delete them.
 
 Threat model and reporting: [SECURITY.md](SECURITY.md). The tool guards against
 hindsight, not against you editing your own JSON.
@@ -158,13 +161,14 @@ hindsight, not against you editing your own JSON.
   with how often it would have caught an error of 30%. It is weak against a gentle drift
   toward 50/50.
 - **Anything before 20 graded calls, or once more than one in ten settled calls were
-  voided or reworded.** A claim joins the test once it is due, 7 days after logging unless
-  `--by` says otherwise.
+  voided or reworded.** A claim joins the test once it is due: on its `--by` date, or 1 to 7
+  days after logging, by kind.
 - **That a check was a good one.** An exit status grades a claim but does not choose the
   command. `--check true` is refused, but a suite too narrow to fail still passes.
-- **That using it makes anyone better.** That is not yet measured. Two experiments are
-  set up to measure it, with their rules fixed before any data:
-  [docs/MEASUREMENT.md](docs/MEASUREMENT.md).
+- **That using it makes anyone better.** That is not shown. One experiment has been read, on
+  the mid-session checkpoint alone, and found no effect (p = 0.62), though it would have missed
+  any but a large one. Two more, one of them on the whole tool, are set up with their rules
+  fixed before any data: [docs/MEASUREMENT.md](docs/MEASUREMENT.md).
 
 ## How it compares
 

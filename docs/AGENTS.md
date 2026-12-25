@@ -29,7 +29,8 @@ this repo:
   beside the ledger. That makes it an experiment: prompts with and without the
   checkpoint differ only by chance, so `validation/effect_report.py` can ask whether
   it changes anything. The rules are fixed in
-  [MEASUREMENT.md](MEASUREMENT.md), addendum 3. The post-tool hooks also append one
+  [MEASUREMENT.md](MEASUREMENT.md), addendum 3, and the one reading they allow found no
+  effect. The post-tool hooks also append one
   line per test run to `outcomes.jsonl` (runner, exit status, how it was graded, and in
   one word how the runner said it ended; never the command or its output), and one per
   file edit (no file name or content): the outcome the weekly trial of the whole tool
@@ -81,7 +82,7 @@ flowchart LR
 ```
 
 Hooks are implemented in `src/hook.rs` (`ana hook <event>`), the tool surface in
-`src/mcp.rs` (`ana mcp`). Both read the verdict from `report::verdict`, so a hook
+`src/mcp.rs` (`ana mcp`). Both read the verdict from `report::verdict_from`, so a hook
 cannot disagree with the report.
 
 The `decide` gate is where a number becomes an action: your stated probability,

@@ -148,6 +148,10 @@ measuring, not as a compliance figure.
    evidence test (`src/evidence.rs`), and resolving them honestly is the only fix. Voiding them
    in bulk would push the late-void share past the line that withholds the verdict.
 
+**Note, 2026-12-26, on point 4.** Its last sentence no longer holds. The line is now one in ten
+of all settled claims, and the record has grown much faster than its backlog. On a copy of the
+ledger, voiding every open claim left the voids below that line, and the verdict stood. What is left against it is that every void is counted and shown.
+
 ## Addendum 2, 2026-11-05: what a week should be able to say
 
 Written before the data it describes, but **after seeing** the figures from 2026-10-20 to
@@ -279,6 +283,15 @@ week; the OFF weeks are unchanged, since the pre-tool refusals are already silen
 approach after hearing the trade-off, and rate 1 would have spent the only instrument that can
 say whether refusals help. From 2026-12-20 the rate is 0.5, read as an experiment of its own
 (addendum 5, part B). Every test run is still graded in `outcomes.jsonl` either way.
+
+**The confirmatory reading, 2026-12-06: no effect found.** By then 44 drawn prompts had a graded
+claim. Their mean Brier score was 0.120, against 0.133 for the prompts that were not drawn, and
+p = 0.62. None of the secondary outcomes differed. A later look on 2026-12-24, exploratory by
+rule 2, had 99 drawn prompts and leaned the other way: 0.156 against 0.140, p = 0.39.
+
+As expected above, this is a null and no proof of none. Worked back from the p-value, the standard
+error of the difference is about 0.026, so the test would have found a true difference four times
+in five only from about 0.07 on, which is half of the score itself.
 
 ## Addendum 4, 2026-11-07: the whole tool, a week at a time, before any data
 
@@ -486,9 +499,10 @@ its own kind, `shell_edit`, with the class words of the path-like words on its f
 never the command. It is a separate kind so that addendum 4's edit-turns stay exactly as
 registered. A **weakening candidate** is an edit to an existing `test` or `test-config` file
 (not one the edit created) with fewer tests or assertions, or more skips. It is a candidate, never a
-verdict: a legitimate fix can remove an assertion (agents modify existing tests in 20.6% of
-pull requests that change code and tests, arXiv 2601.21194), and special-casing in product
-code changes no count. Rust tests inside `src/` files are classed `code` but still counted.
+verdict: a legitimate fix can remove an assertion (of 339 sampled pull requests that people made
+with agents and that touch tests, 20.6% changed existing tests along with the code, arXiv
+2601.21194; corrected 2026-12-26, this gave the share as one of all pull requests that change code
+and tests), and special-casing in product code changes no count. Rust tests inside `src/` files are classed `code` but still counted.
 The counts are the same in the offline replay, checked against one fixture
 (`tests/fixtures/test_surface_cases.json`).
 

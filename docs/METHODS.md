@@ -397,7 +397,7 @@ looking, which is the property being advertised.
 #### Claims with no deadline
 
 They are **included**, ordered by creation date plus a grace horizon
-(`ANAMNESIS_HORIZON_DAYS`, default 30). Excluding them would have discarded every
+(1 to 7 days by kind, and `ANAMNESIS_HORIZON_DAYS`, default 7, for the rest). Excluding them would have discarded every
 claim in every ledger written before `--by` was encouraged — including all 35
 graded claims in this tool's own demo ledger.
 
@@ -517,7 +517,7 @@ under a `group:` tag and read the per-group numbers.
 
 ## 4. The verdict
 
-One function, [`report::verdict`](../src/report.rs), is the only thing that decides
+One function, [`report::verdict_from`](../src/report.rs), is the only thing that decides
 whether you are calibrated. The plain report, the cat, the badge, the HTML card,
 `--json`, the MCP `calibration` tool and the hooks all read it.
 
