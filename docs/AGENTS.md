@@ -178,16 +178,19 @@ any command that is not the pinned one, without running it; `ana resolve` and th
 `resolve` refuse a pinned claim too, so there is no way round; and the hooks leave a
 pinned claim alone. The command's own exit code is `ana`'s, so `ana run <id> --
 cargo test` can stand in for `cargo test`. Over MCP, `predict` takes the same `check`.
-The pinned line is split into words as a shell would (quotes work, nothing is expanded)
-and compared word for word, so `--check 'pytest -k "not slow"'` is settled by
+The pinned line is split into words as a shell would (quotes work, nothing is expanded) and
+compared word for word, so `--check 'pytest -k "not slow"'` is settled by
 `ana run <id> -- pytest -k "not slow"`. What only a shell understands is refused as a check,
-because it could never be settled: write `CI=1 npm test` as `env CI=1 npm test` and `a && b` as
-`bash -c 'a && b'`, and put a pipe or a redirection behind `ana run`. A runner is judged by the
-rules above, also behind `nice`, `env A=1`, `timeout 600` or `sh -c "one command"`, but it needs no
-words for a pass: this status is its own. Where npm, make or a loop in a script ends with 0 over a
-test that failed, the claim stays open. A script that hides how its tests ended is refused as a
-check. `sh -c "cargo test | tail -3"` exits as `tail` does, and could only ever say TRUE, and
-`sh -c "cargo test; npm test"` says nothing of the first run. Join two runs with `&&`.
+because it could never be settled: write `CI=1 npm test` as `env CI=1 npm test`, `a && b` as
+`bash -c 'a && b'`, and `$HOME` or `~` as the folder it stands for, and put a pipe or a
+redirection behind `ana run`. A runner is judged by the rules above, also behind `nice`,
+`env A=1`, `timeout 600` or `sh -c "one command"`, but it needs no words for a pass: this status
+is its own. Where npm, make or a loop in a script ends with 0 over a test that failed, the claim
+stays open. A script that hides how its tests ended is refused as a check.
+`sh -c "cargo test | tail -3"` exits as `tail` does, and could only ever say TRUE, and
+`sh -c "cargo test; npm test"` says nothing of the first run. Let the script join two runs with
+`&&`. One that ends in a program of your own, as `cargo test || ./check.py` does, is graded by
+that program.
 
 The pinned text is only compared, never executed: a ledger holds words anyone can have
 written, and a command read from one would be remote code execution by import. A

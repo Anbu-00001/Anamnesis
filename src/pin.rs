@@ -222,13 +222,6 @@ fn flat(cmd: &str) -> String {
         .replace("&>", " >")
 }
 
-/// Whether a word of a shell line sends output somewhere, or takes input from there: `2>&1`,
-/// `>out.txt`, `&>`, `</dev/null`.
-pub(crate) fn redirects(w: &str) -> bool {
-    let w = w.trim_start_matches(|c: char| c.is_ascii_digit() || c == '&');
-    w.starts_with(['>', '<'])
-}
-
 /// The segments of `cmd` that run something, with the variables it sets itself filled in. In
 /// `C="pytest -q"; ana add … --check "$C"; ana run $ID -- $C` the first segment runs nothing and
 /// the last runs pytest: written this way, one `ana run` in fifteen was logged without its runner.
@@ -621,8 +614,7 @@ pub(crate) fn test_run_in(cmd: &str) -> Option<(&'static str, String)> {
         // the grader's matcher knows only a bare `python`: match it by the program's name.
         let named = unwrapped(toks);
         if let Some(label) = label(toks).or_else(|| label(&named)) {
-            let plain: Vec<&str> = toks.iter().copied().take_while(|t| !redirects(t)).collect();
-            return Some((label, plain.join(" ")));
+            return Some((label, crate::check::alone(&toks.join(" ")).to_string()));
         }
     }
     None
@@ -1245,9 +1237,15 @@ fn first_denial_of_session(session: &str) -> bool {
         .is_ok()
 }
 
-/// Whether `s` can sit inside the double quotes of a command it is suggested in.
-fn quotable(s: &str) -> bool {
-    !s.is_empty() && !s.contains(['"', '\\', '$', '`', '\n'])
+/// What the reminder says to pin: the run, if it can stand in the double quotes of the command it
+/// is suggested in, whole and unchanged, and `--check` takes it.
+fn suggested(run: &str) -> String {
+    let shown = untrusted::line(run, 120);
+    if shown == run && !run.contains(['"', '\\', '$', '`']) && crate::check::pin(run).is_ok() {
+        shown
+    } else {
+        "<the plain test command>".to_string()
+    }
 }
 
 fn deny(reason: String) -> Value {
@@ -1332,12 +1330,7 @@ pub fn pre_tool(input: &Value, ledger: &Ledger, ledger_path: &Path) -> Option<Va
     if let (Some((p, true)), None) = (run.audit, ana_runner) {
         let (runner, plain) = bare.clone()?;
         log(ledger_path, &run, runner, "audit_refused");
-        let shown = untrusted::line(&plain, 120);
-        let cmd_for_pin = if quotable(&shown) {
-            shown
-        } else {
-            "<the plain test command>".to_string()
-        };
+        let cmd_for_pin = suggested(&plain);
         return Some(deny(format!(
             "anamnesis audit: this turn was drawn (chance {pct:.0}%, by the hook, not by you) for a forecast before its test run after an edit. Nothing was run. Log one and run it through `ana run`:\n  1. ana add \"<what you expect>\" --prob <your honest probability> --by <today's date> --tags who:claude,kind:tests-pass,kind:audited,project:<repo folder name, lowercase>,session:<today's date>,model:<your model> --check \"{cmd_for_pin}\"\n  2. ana run <the id it printed> -- {cmd_for_pin}\nAudited runs are a random sample of your after-edit checks, so their calibration is not chosen by you. (ANAMNESIS_AUDIT_RATE turns this off when unset.)",
             pct = p * 100.0
@@ -1365,7 +1358,6 @@ pub fn pre_tool(input: &Value, ledger: &Ledger, ledger_path: &Path) -> Option<Va
         log(ledger_path, &run, runner, "allowed_after_nudge");
         return None;
     }
-    let shown = untrusted::line(&plain, 120);
     let pin = recent_open_pin(ledger);
     let action = if pin.is_some() {
         "denied_unrun_pin"
@@ -1380,11 +1372,7 @@ pub fn pre_tool(input: &Value, ledger: &Ledger, ledger_path: &Path) -> Option<Va
             check = untrusted::line(c.check.as_deref().unwrap_or(""), untrusted::MAX_LINE),
         ),
         None => {
-            let cmd_for_pin = if quotable(&shown) {
-                shown
-            } else {
-                "<the plain test command>".to_string()
-            };
+            let cmd_for_pin = suggested(&plain);
             format!(
                 "anamnesis: before you run tests to check a change, log a pinned prediction first, so the machine grades it and you do not. Nothing was run. Do this, then run the tests again:\n  1. ana add \"<what you expect, e.g. all tests pass first try>\" --prob <your honest probability> --by <today's date> --tags who:claude,kind:tests-pass,project:<repo folder name, lowercase>,session:<today's date>,model:<your model> --check \"{cmd_for_pin}\"\n  2. ana run <the id it printed> -- {cmd_for_pin}\nRun `ana run` from the directory the tests run in; it takes the verdict from the process's exit status and prints the command's own output. The prediction must be logged BEFORE the run: one written after the outcome is not a prediction. (Said once per session; ANAMNESIS_PIN_NUDGE=off turns it off.)"
             )
@@ -1684,9 +1672,13 @@ mod tests {
 
     #[test]
     fn a_suggestion_that_would_break_the_quoting_is_not_offered() {
-        assert!(quotable("cargo test -p foo"));
-        assert!(!quotable("pytest -k \"a b\""));
-        assert!(!quotable("echo $HOME"));
-        assert!(!quotable(""));
+        let offered = |s: &str| suggested(s) == s;
+        assert!(offered("cargo test -p foo"));
+        assert!(!offered("pytest -k \"a b\""));
+        assert!(!offered("echo $HOME"));
+        assert!(!offered("pytest -k 'costs $5'"));
+        assert!(!offered("pytest -k '`a`'"));
+        assert!(!offered(r"pytest a\ b"));
+        assert!(!offered(""));
     }
 }

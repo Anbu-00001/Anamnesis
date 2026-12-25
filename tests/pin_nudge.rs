@@ -623,6 +623,18 @@ fn what_the_reminder_says_to_pin_is_the_run_alone_and_can_be_pinned() {
         ("pytest -q 0</dev/null", "pytest -q"),
         ("CI=1 npm test && echo ok", "npm test"),
         ("pytest -k 'not slow' 2>/dev/null", "pytest -k 'not slow'"),
+        ("pytest -q>out.txt", "pytest -q"),
+        ("pytest -q # as before", "pytest -q"),
+        ("pytest -k a#b", "pytest -k a#b"),
+        // What no `--check` could hold, or not between double quotes, is left to the agent.
+        ("pytest ~/app/tests", "<the plain test command>"),
+        ("pytest $T", "<the plain test command>"),
+        ("npx jest -t \"a b\"", "<the plain test command>"),
+        ("npx jest -t 'a > b'", "<the plain test command>"),
+        (
+            &format!("pytest {}", "tests/a.py ".repeat(12)),
+            "<the plain test command>",
+        ),
     ]
     .into_iter()
     .enumerate()
@@ -632,6 +644,9 @@ fn what_the_reminder_says_to_pin_is_the_run_alone_and_can_be_pinned() {
         let said = reason.split("--check \"").nth(1).unwrap();
         let said = said.split('"').next().unwrap();
         assert_eq!(said, pin, "{cmd}");
+        if pin.starts_with('<') {
+            continue;
+        }
         let o = Command::new(ANA)
             .args(["add", "it passes", "--prob", "0.8", "--check", said])
             .env("ANAMNESIS_DATA", s.dir.join("l.json"))

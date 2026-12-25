@@ -1176,6 +1176,7 @@ fn a_check_that_hides_how_its_test_run_ended_is_refused() {
         );
         if let Some(why) = refused {
             assert!(why.contains("hides"), "{why}");
+            assert!(why.contains("let the script join two runs"), "{why}");
         }
     }
     assert_eq!(scripts, 36);

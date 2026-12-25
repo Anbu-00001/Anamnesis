@@ -479,6 +479,7 @@ fn a_check_that_only_a_shell_could_run_is_refused_with_the_way_to_write_it() {
         (o.status.success(), text(&o).1)
     };
     let (script, after) = ("bash -c '", "behind `ana run");
+    let (written, quoted) = ("Write out what", "Single quotes keep");
     for (check, word, how) in [
         ("CI=1 npm test", "CI=1", "`env CI=1 npm test`"),
         ("A=\"b c\" npm test", "A=b c", "`env A=\"b c\" npm test`"),
@@ -496,6 +497,30 @@ fn a_check_that_only_a_shell_could_run_is_refused_with_the_way_to_write_it() {
         ("cargo test >out.txt", ">out.txt", after),
         ("cargo test &>out.txt", "&>out.txt", after),
         ("cargo test < /dev/null", "<", after),
+        // Without a space they are the shell's all the same.
+        ("pytest -q|tail -3", "-q|tail", after),
+        ("pytest -q>out.txt", "-q>out.txt", after),
+        ("pytest a&&pytest b", "a&&pytest", script),
+        ("pytest a;pytest b", "a;pytest", script),
+        ("pytest a&", "a&", script),
+        ("pytest -k (a)", "(a)", script),
+        ("go test -run TestA|TestB ./...", "TestA|TestB", quoted),
+        ("curl localhost/a?b&c", "localhost/a?b&c", quoted),
+        // A shell puts something else in the place of these, also inside double quotes.
+        ("pytest $HOME/a", "$HOME/a", written),
+        ("pytest \"$HOME/a b\"", "\"$HOME/a", written),
+        ("pytest \"${X}\"", "\"${X}\"", quoted),
+        ("pytest $(ls)", "$(ls)", written),
+        ("pytest \"`ls`\"", "\"`ls`\"", written),
+        ("pytest `ls`", "`ls`", written),
+        ("pytest $'a'", "$'a'", quoted),
+        ("pytest $_a", "$_a", written),
+        ("pytest --basetemp /tmp/t$$", "/tmp/t$$", written),
+        ("pytest ~/a", "~/a", written),
+        ("cargo test # as before", "#", "Leave the note out"),
+        ("npx jest -t #12", "#12", quoted),
+        // One thing at a time, and each piece of advice holds when the next one comes.
+        ("CI=1 npm test 2>&1 | tail", "2>&1", after),
     ] {
         let (added, err) = add(check);
         assert!(!added, "--check {check} was accepted");
@@ -503,7 +528,7 @@ fn a_check_that_only_a_shell_could_run_is_refused_with_the_way_to_write_it() {
         assert!(err.contains(how), "{check}: {err}");
     }
     for word in [
-        "!", ".", "{", "[[", "cd", "eval", "exec", "export", "set", "source",
+        "!", ".", "{", "[[", "cd", "command", "eval", "exec", "export", "set", "source",
     ] {
         let (added, err) = add(&format!("{word} tools/x"));
         assert!(!added && err.contains(script), "{word}: {err}");
@@ -518,8 +543,14 @@ fn a_check_that_only_a_shell_could_run_is_refused_with_the_way_to_write_it() {
         "npx jest -t '&&'",
         "npx jest -t \"&&\"",
         "go test -run 'TestA|TestB' ./...",
-        "go test -run TestA|TestB ./...",
+        "go test -run TestA\\|TestB ./...",
+        "go test -run \"^TestA$|^TestB$\" ./...",
+        "go test -run ^TestA$ ./...",
         "npx jest -t \"sums > adds\"",
+        "npx jest -t '`a` costs $5'",
+        "npx jest -t \"\\`a\\` costs \\$5\"",
+        "npx jest -t '#12'",
+        "npx jest a#12 b~1",
         "./gradlew test --tests *Sums*",
         "pytest tests/test_a.py::test_x[1-2]",
         r"find src -name x -exec grep -q y {} \;",

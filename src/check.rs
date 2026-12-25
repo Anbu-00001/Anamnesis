@@ -40,67 +40,88 @@ const OUTPUT_GRACE: Duration = Duration::from_secs(2);
 /// `pytest -k "not slow"` was refused by the very command the refusal message suggested,
 /// and `["sh","-c","a b"]` was the same line as `["sh","-c","a","b"]`.
 pub fn split_command(s: &str) -> Result<Vec<String>, String> {
-    Ok(split(s)?.into_iter().map(|(word, _)| word).collect())
+    Ok(split(s)?.0)
 }
 
-/// The words of [`split_command`], each with whether it has a quote or a backslash in it: a bare
-/// `&&` is the shell's, `'&&'` is an argument.
-fn split(s: &str) -> Result<Vec<(String, bool)>, String> {
+/// The words of [`split_command`], and where in `s` a shell would first do something that a program
+/// never sees: `a&&b` is two commands, `'a&&b'` an argument, and `$HOME` is replaced between double
+/// quotes too.
+fn split(s: &str) -> Result<(Vec<String>, Option<usize>), String> {
     let unbalanced = || "a check has an unbalanced quote".to_string();
     let mut words = Vec::new();
     let mut cur = String::new();
-    let (mut in_word, mut quoted) = (false, false);
-    let mut chars = s.chars();
-    while let Some(c) = chars.next() {
+    let (mut in_word, mut shells) = (false, None);
+    let mut chars = s.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
         match c {
             c if c.is_whitespace() => {
                 if in_word {
-                    words.push((std::mem::take(&mut cur), quoted));
-                    (in_word, quoted) = (false, false);
+                    words.push(std::mem::take(&mut cur));
+                    in_word = false;
                 }
             }
             '\'' => {
-                (in_word, quoted) = (true, true);
+                in_word = true;
                 loop {
                     match chars.next() {
-                        Some('\'') => break,
-                        Some(ch) => cur.push(ch),
+                        Some((_, '\'')) => break,
+                        Some((_, ch)) => cur.push(ch),
                         None => return Err(unbalanced()),
                     }
                 }
             }
             '"' => {
-                (in_word, quoted) = (true, true);
+                in_word = true;
                 loop {
                     match chars.next() {
-                        Some('"') => break,
-                        Some('\\') => match chars.next() {
-                            Some(ch @ ('"' | '\\' | '$' | '`')) => cur.push(ch),
-                            Some(ch) => {
+                        Some((_, '"')) => break,
+                        Some((_, '\\')) => match chars.next() {
+                            Some((_, ch @ ('"' | '\\' | '$' | '`'))) => cur.push(ch),
+                            Some((_, ch)) => {
                                 cur.push('\\');
                                 cur.push(ch);
                             }
                             None => return Err(unbalanced()),
                         },
-                        Some(ch) => cur.push(ch),
+                        Some((at, ch)) => {
+                            if replaced(ch, chars.peek()) {
+                                shells.get_or_insert(at);
+                            }
+                            cur.push(ch);
+                        }
                         None => return Err(unbalanced()),
                     }
                 }
             }
             '\\' => {
-                (in_word, quoted) = (true, true);
-                cur.push(chars.next().unwrap_or('\\'));
+                in_word = true;
+                cur.push(chars.next().map_or('\\', |(_, ch)| ch));
             }
             other => {
+                let next = chars.peek();
+                if matches!(other, '|' | '&' | ';' | '<' | '>' | '(')
+                    || !in_word && matches!(other, '~' | '#')
+                    || other == '$' && matches!(next, Some((_, '\'')))
+                    || replaced(other, next)
+                {
+                    shells.get_or_insert(at);
+                }
                 in_word = true;
                 cur.push(other);
             }
         }
     }
     if in_word {
-        words.push((cur, quoted));
+        words.push(cur);
     }
-    Ok(words)
+    Ok((words, shells))
+}
+
+/// Whether a shell puts something else in the place of `c` and what follows: `` `ls` ``, `$HOME`,
+/// `${X}`, `$(ls)`, `$?`. A `$` before anything else, as in `^TestA$|b`, is one.
+fn replaced(c: char, next: Option<&(usize, char)>) -> bool {
+    let name = |c: char| c.is_ascii_alphanumeric() || "_{(@*#?-$!".contains(c);
+    c == '`' || c == '$' && next.is_some_and(|&(_, c)| name(c))
 }
 
 /// Programs whose exit status says nothing about whether a claim came true.
@@ -137,32 +158,54 @@ pub(crate) fn hidden_by(run: &[String]) -> Option<String> {
     pin::hides_a_run(&toks[1..at], toks.get(at)?)
 }
 
-/// The first word of a check that is a shell's and no program's, and what to pin instead. The shell
-/// that starts `ana run` takes `&&` and `2>&1` for itself, and `ana run` would look for a program
-/// called `CI=1` or `source`. A pattern may stand: where it matches no file, the shell hands it on
-/// as it is.
-fn for_a_shell<'a>(check: &str, words: &'a [(String, bool)]) -> Option<(&'a str, String)> {
-    const ITS_OWN: [&str; 10] = [
-        "!", ".", "{", "[[", "cd", "eval", "exec", "export", "set", "source",
+/// The first word of a check that means something to a shell alone, and what to pin instead. The
+/// shell that starts `ana run` takes `&&` and `2>&1` for itself, and `ana run` would look for a
+/// program called `CI=1` or `source`. A pattern may stand: where it matches no file, the shell hands
+/// it on as it is.
+fn for_a_shell(check: &str, first: &str, at: Option<usize>) -> Option<(String, String)> {
+    const ITS_OWN: [&str; 11] = [
+        "!", ".", "{", "[[", "cd", "command", "eval", "exec", "export", "set", "source",
     ];
-    if assignment(check).is_some() {
-        return Some((&words[0].0, format!("Pin `env {check}`.")));
+    const SCRIPT: &str = "Pin one command, or the whole as a script: `bash -c '…'`.";
+    if let Some(at) = at {
+        let (before, from) = check.split_at(at);
+        let before = before.rsplit(char::is_whitespace).next()?;
+        let rest = from.split(char::is_whitespace).next()?;
+        let how = match cut(from) {
+            Some('#') => "Leave the note out.",
+            Some(_) => "Leave it out: it can stand behind `ana run <id> -- <command>`.",
+            None if rest.starts_with(['$', '`', '~']) => "Write out what it stands for.",
+            None => SCRIPT,
+        };
+        let how = format!("{how} Single quotes keep it as it is.");
+        return Some((format!("{before}{rest}"), how));
     }
-    let bare = words.iter().enumerate().filter(|(_, (_, quoted))| !quoted);
-    bare.map(|(i, (word, _))| (i == 0, word.as_str()))
-        .find_map(|(first, w)| {
-            let how = if matches!(w, "|" | "|&") || pin::redirects(w) {
-                "Leave it out: it can stand behind `ana run <id> -- <command>`."
-            } else if matches!(w, "&&" | "||" | "&")
-                || w.ends_with(';')
-                || first && (ITS_OWN.contains(&w) || w.starts_with('('))
-            {
-                "Pin one command, or the whole as a script: `bash -c '…'`."
-            } else {
-                return None;
-            };
-            Some((w, how.to_string()))
-        })
+    if ITS_OWN.contains(&first) {
+        return Some((first.to_string(), SCRIPT.to_string()));
+    }
+    assignment(check).map(|_| (first.to_string(), format!("Pin `env {check}`.")))
+}
+
+/// The character `s` starts with, if what a shell does there is nothing to the command before it:
+/// a pipe or a redirection takes its output, a `#` starts a note.
+fn cut(s: &str) -> Option<char> {
+    let own = s.starts_with('|') && !s.starts_with("||")
+        || s.starts_with(['<', '>', '#'])
+        || s.starts_with("&>");
+    s.chars().next().filter(|_| own)
+}
+
+/// The command in `s` as a check can hold it, without the pipe, redirection or note at its end.
+pub(crate) fn alone(s: &str) -> &str {
+    match split(s).ok().and_then(|(_, at)| at) {
+        Some(at) if cut(&s[at..]).is_some() => {
+            let word = s[..at].rsplit(char::is_whitespace).next().unwrap_or("");
+            // The number in `2>&1` belongs to the redirection, that of `-n4>out` does not.
+            let number = word.chars().all(|c| c.is_ascii_digit());
+            s[..at - if number { word.len() } else { 0 }].trim_end()
+        }
+        _ => s,
+    }
 }
 
 /// A command as it is pinned: trimmed, kept as typed, and refused if it is empty, spans
@@ -179,8 +222,7 @@ pub fn pin(raw: &str) -> Result<String, String> {
     if t.chars().count() > MAX_CHECK {
         return Err(format!("a check is at most {MAX_CHECK} characters"));
     }
-    let split = split(t)?;
-    let words: Vec<String> = split.iter().map(|(word, _)| word.clone()).collect();
+    let (words, at) = split(t)?;
     if words.is_empty() {
         return Err("a check must name the command that settles the claim".into());
     }
@@ -207,14 +249,14 @@ pub fn pin(raw: &str) -> Result<String, String> {
             "--check `{program}` settles nothing: it exits the same way whatever happened. Pin the command that would fail if you were wrong, such as `cargo test`."
         ));
     }
-    if let Some((word, how)) = for_a_shell(t, &split) {
+    if let Some((word, how)) = for_a_shell(t, &words[0], at) {
         return Err(format!(
             "--check cannot hold `{word}`: that is for a shell, and `ana run` starts the program itself, so the claim could never be settled. {how}"
         ));
     }
     if let Some(last) = hidden_by(&run) {
         return Err(format!(
-            "--check settles nothing: a script exits as its last command does, and `{last}` hides how the test run before it ended. Pin the test run by itself, or join two runs with `&&`."
+            "--check settles nothing: a script exits as its last command does, and `{last}` hides how the test run before it ended. Pin the test run by itself, or let the script join two runs with `&&`."
         ));
     }
     Ok(t.to_string())
