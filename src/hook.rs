@@ -974,6 +974,7 @@ fn judge_any(code: i64, facts: &RunFacts, tests: bool) -> Option<RunJudgement> {
     match code {
         0 => {}
         _ if ended.failed => return Some(RunJudgement::Failed),
+        _ if ended.astray => return not("a test it was asked for is not there"),
         // A shell's word for a program that is not there, or that it may not run, and what `env`,
         // `nice`, `timeout` and npm pass on. The shell calls it `not found`, or `inaccessible or
         // not found`, or nothing that can be read. 125 is `env`, `nice` or `timeout` failing

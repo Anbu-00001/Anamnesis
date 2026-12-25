@@ -147,7 +147,8 @@ What is graded, and what is deliberately not:
   exits 101 for a missing manifest too), and every other runner exit 1, its own words for a
   failure (`--- FAIL`, `FAIL src/a.test.js`) and none of the words for a run that never started
   (`command not found`, `No module named`, `no test specified`). A run that something outside
-  ended, by Ctrl-C, a time limit or for want of memory, has failed no test by that.
+  ended, by Ctrl-C, a time limit or for want of memory, has failed no test by that, and neither
+  has one that was asked for a test or given an argument that does not exist.
 - **A pass needs a test to have visibly passed.** For cargo, a `test result: ok. N
   passed` with N above 0, summed across every test binary, and for the others their own
   words. A filter that matches nothing, a suite with every test skipped, or output hidden by

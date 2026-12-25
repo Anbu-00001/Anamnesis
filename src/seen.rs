@@ -71,6 +71,8 @@ pub(crate) struct Ended {
     pub empty: bool,
     /// Something from outside stopped it, or a part of it ([`cut_short`]).
     pub cut: bool,
+    /// All that went wrong is that it was asked for a test that is not there.
+    pub astray: bool,
 }
 
 /// Read what `out`, the output of `cmd`, says about the test run or runs it made.
@@ -116,7 +118,9 @@ pub fn read(cmd: &str, out: &str) -> Seen {
         (true, false) if marks.len() < runs.sure => seen("unknown", "partial"),
         (true, _) => seen("fail", by),
         (false, true) if marks.len() < runs.all => seen("unknown", "partial"),
-        (false, true) if by == "runner" && (r.named || r.missing) => seen("unknown", "partial"),
+        (false, true) if by == "runner" && (r.named || r.missing || r.astray) => {
+            seen("unknown", "partial")
+        }
         (false, true) => seen("pass", by),
         // Cargo prints this in place of a result line when the tests do not build.
         (false, false) if r.unbuilt => seen("fail", "runner"),
@@ -194,6 +198,13 @@ pub(crate) struct Reader {
     /// What failed may be no test: unittest puts one of its own in the place of a module it
     /// cannot import, and ctest counts a test whose program was never built.
     unloaded: bool,
+    /// The name such a test of unittest's stands for, how many of them stand for a name that is
+    /// not there ([`not_there`]), and whether nothing else went wrong.
+    stands_for: String,
+    absent: u64,
+    astray: bool,
+    /// A test binary did not know an argument it was given, and tested nothing ([`refuses`]).
+    refused: bool,
 }
 
 impl Reader {
@@ -234,6 +245,15 @@ impl Reader {
         self.counted |= l.starts_with("> There were failing tests."); // gradle
         self.uncompiled |= l.starts_with("> Compilation failed; see the compiler ");
         self.unloaded |= l.contains("(unittest.loader._FailedTest") || l.contains("***Not Run");
+        if let Some((name, _)) = l
+            .strip_prefix("ERROR: ")
+            .and_then(|r| r.split_once(" (unittest.loader._FailedTest"))
+        {
+            self.stands_for = name.to_string();
+        } else if not_there(l, &self.stands_for) {
+            self.stands_for.clear();
+            self.absent += 1;
+        }
         self.cut |= cut_short(l);
     }
 
@@ -251,9 +271,21 @@ impl Reader {
             self.named = true;
             return true;
         }
+        if refuses(l) {
+            self.refused = true;
+            return true;
+        }
         if let Some(m) = cargo(l) {
             self.cargo_empty |= m == Mark::Empty;
-            self.runner.push(m);
+            // Every test binary gets the same arguments, and cargo's last words say only that one
+            // ended badly.
+            let refused = m == Mark::Broken && self.refused;
+            self.runner.push(if refused { Mark::Empty } else { m });
+            return true;
+        }
+        // node's words when a file it is given is not there, and the only ones.
+        if l.starts_with("Could not find '") && l.ends_with('\'') {
+            self.runner.push(Mark::Empty);
             return true;
         }
         if let Some(m) = go(l) {
@@ -324,10 +356,13 @@ impl Reader {
             }
         } else if let Some(how) = l.strip_prefix("FAILED (errors=") {
             let errors = how.split([',', ')']).next().and_then(|n| n.parse().ok());
-            if self.unloaded && errors.is_some_and(|n: u64| n >= ran) {
-                Mark::Broken
-            } else {
-                Mark::Fail
+            let errors: u64 = errors.unwrap_or(u64::MAX);
+            self.astray = errors <= self.absent;
+            match (self.astray, errors >= ran) {
+                (true, true) => Mark::Empty,
+                (true, false) => Mark::Pass,
+                (false, true) if self.unloaded => Mark::Broken,
+                _ => Mark::Fail,
             }
         } else if l.starts_with("FAILED (") {
             Mark::Fail
@@ -507,6 +542,7 @@ impl Reader {
         self.counted |= other.counted;
         self.uncompiled |= other.uncompiled;
         self.cut |= other.cut;
+        self.astray |= other.astray;
     }
 
     /// What the lines say together.
@@ -519,6 +555,7 @@ impl Reader {
             broke: !failed && (has(Mark::Broken) || has(Mark::Stopped) && self.uncompiled),
             empty: !self.runner.is_empty() && self.runner.iter().all(|m| *m == Mark::Empty),
             cut: self.cut,
+            astray: self.astray && !self.runner.iter().any(|m| m.bad()),
         }
     }
 }
@@ -571,6 +608,23 @@ fn cargo(l: &str) -> Option<Mark> {
         || rest.ends_with(" target failed:")
         || rest.ends_with(" targets failed:"))
     .then_some(Mark::Broken)
+}
+
+/// Whether `l` is a test binary's word for an argument it does not take, as in `cargo test --
+/// --nocaptrue`: getopts' own, and those of Rust's library/test/src/cli.rs.
+fn refuses(l: &str) -> bool {
+    l.strip_prefix("error: ").is_some_and(|why| {
+        [
+            "Unrecognized option",
+            "Argument to option '",
+            "Option '",
+            "argument for --",
+            "the options --include-ignored and --ignored ",
+        ]
+        .iter()
+        .any(|p| why.starts_with(p))
+            || why.contains(" is only accepted on the nightly compiler")
+    })
 }
 
 /// `=== 1 failed, 3 passed in 0.12s ===`; `-q` prints it without the rule, and a run of a
@@ -668,6 +722,16 @@ fn surefire(l: &str) -> Option<Mark> {
         0 => Mark::Pass,
         _ => Mark::Fail,
     })
+}
+
+/// Whether unittest says that there is no such test, class or module as `name`. A module that is
+/// there and cannot be imported names another one.
+fn not_there(l: &str, name: &str) -> bool {
+    let module = l
+        .strip_prefix("ModuleNotFoundError: No module named '")
+        .and_then(|r| r.split('\'').next());
+    module.is_some_and(|m| m == name || m.ends_with(&format!(".{name}")))
+        || l.contains(&format!(" has no attribute '{name}'"))
 }
 
 /// How many of how many tests failed: `50% tests passed, 1 tests failed out of 2`.

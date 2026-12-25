@@ -14,7 +14,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   (now `v: 3`) also carry `seen`, which is `pass`, `fail` or `unknown` by the line the runner
   prints when it is done, and `seen_by`, what that rests on. It is read the same way for a bare
   run, a piped one and one through `ana run`, and it never settles a claim. The formats are
-  checked against 333 captured runs of cargo, pytest, unittest, node, npm, vitest, jest, mocha,
+  checked against 347 captured runs of cargo, pytest, unittest, node, npm, vitest, jest, mocha,
   go, make, ctest, dart, flutter and gradle (`src/seen.rs`, `tests/runner_output.rs`).
   Against 120 recorded runs set aside for the check, none of its 88 answers was wrong. The rest
   it calls `unknown`, and in piped bare runs those are mostly failures looked at in detail, so a
@@ -41,6 +41,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   not load. Those runs stay open.
 - **A program that could not be started was graded FALSE.** Exit 126 and 127, from a shell, `env`,
   `nice` or npm, now leave the claim open, unless a test had failed before that.
+- **A test or an argument that does not exist was graded as a failed test.** `cargo test --
+  --nocaptrue`, `python -m unittest test_a.NoSuchTest` and `node --test nosuchfile` exit as a failed
+  suite does, and a claim was settled FALSE by a slip of the keyboard. They now leave it open, also
+  when other tests that were named beside it passed.
 - **A run behind a wrapper was graded by its exit status alone.** `ana run <id> -- nice cargo test
   nosuch` was graded TRUE where `cargo test nosuch` was left open because no test ran, and the
   same went for `env A=1`, `timeout 600`, `uv run`, `sh -c "cargo test nosuch"` and

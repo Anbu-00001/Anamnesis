@@ -69,7 +69,7 @@ fn outcome(cmd: &str, out: &str) -> &'static str {
 #[test]
 fn every_captured_run_is_read_as_recorded() {
     let runs = captured();
-    assert!(runs.len() >= 333, "only {} runs were read", runs.len());
+    assert!(runs.len() >= 347, "only {} runs were read", runs.len());
     for r in &runs {
         assert_eq!(read(&r.cmd, &r.out), r.seen, "{}: `{}`", r.name, r.cmd);
     }
@@ -222,7 +222,7 @@ const VIEWS: [View; 13] = [
 
 /// Runs in which nothing was tested, or not to the end, and whose totals look like those of a
 /// small run once a filter has taken away the line that says so.
-const LOOKS_LIKE_A_RUN: [&str; 15] = [
+const LOOKS_LIKE_A_RUN: [&str; 26] = [
     // node counts a file without tests as one that passed, and names the file above.
     "node-file-without-tests",
     "node-name-pattern-matches-nothing",
@@ -242,6 +242,20 @@ const LOOKS_LIKE_A_RUN: [&str; 15] = [
     "cargo-test-stopped-by-TERM",
     "pytest-interrupted",
     "pytest-keyboard-interrupt",
+    // `error: test failed` without what the test binary had to say of its arguments.
+    "cargo-json-on-stable",
+    "cargo-test-flag-twice",
+    "cargo-test-ignored-twice-over",
+    "cargo-test-threads-no-number",
+    "cargo-test-threads-no-value",
+    "cargo-unknown-test-flag",
+    "cargo-unknown-test-flag-no-fail-fast",
+    // `ERROR: Totals (…_FailedTest…)` and `FAILED (errors=1)` without the line between them, which
+    // says that there is no such name.
+    "unittest-class-not-there",
+    "unittest-class-not-there-guessed",
+    "unittest-nosuch-module",
+    "unittest-test-not-there",
 ];
 
 /// Failures whose one line of bad news the filter leaves out.
@@ -867,6 +881,88 @@ fn a_failed_test_that_was_let_off_is_no_pass() {
     let failed = run_named("pytest-1fail-3pass").facts;
     for cmd in ["pytest -q", "npm test"] {
         assert_eq!(of(cmd, &failed), "none", "{cmd}");
+    }
+}
+
+/// A name typed wrong is no failed test. Beside one that did fail, or code that does not load, it
+/// is no excuse either.
+#[test]
+fn a_name_that_is_not_there_excuses_nothing_else() {
+    let error = |what: &str, says: &str| format!("ERROR: {what}\n{}\n{says}\n\n", "-".repeat(70));
+    let unittest = |errors: &[&String], ran: u64, verdict: &str| {
+        let errors: String = errors.iter().map(|e| e.as_str()).collect();
+        format!("{errors}Ran {ran} tests in 0.002s\n\nFAILED ({verdict})")
+    };
+    let asked = error(
+        "total (unittest.loader._FailedTest.total)",
+        "AttributeError: type object 'Sums' has no attribute 'total'",
+    );
+    // As Python 3.10 and older have it.
+    let module = error(
+        "test_total (unittest.loader._FailedTest)",
+        "ImportError: Failed to import test module: test_total\nTraceback (most recent call last):\n\
+         ModuleNotFoundError: No module named 'sums.tests.test_total'",
+    );
+    // The same words for what a test did, and a module that is there and wants another one.
+    let failed = error(
+        "test_adds (test_sums.Sums.test_adds)",
+        "Traceback (most recent call last):\n\
+         AttributeError: 'Sums' object has no attribute 'total'",
+    );
+    let unloaded = error(
+        "test_report (unittest.loader._FailedTest.test_report)",
+        "ImportError: Failed to import test module: test_report\nTraceback (most recent call last):\n\
+         ModuleNotFoundError: No module named 'report'",
+    );
+    let run = split_command("python3 -m unittest test_sums.Sums.total test_sums").unwrap();
+    for (out, graded, outcome) in [
+        (unittest(&[&asked], 1, "errors=1"), "none", "unknown"),
+        (unittest(&[&module], 1, "errors=1"), "none", "unknown"),
+        (unittest(&[&asked], 2, "errors=1"), "none", "unknown"),
+        (
+            unittest(&[&asked, &module], 3, "errors=2, skipped=1"),
+            "none",
+            "unknown",
+        ),
+        (unittest(&[&failed], 2, "errors=1"), "fail", "fail"),
+        (unittest(&[&asked, &failed], 3, "errors=2"), "fail", "fail"),
+        (
+            unittest(&[&asked, &unloaded], 3, "errors=2"),
+            "fail",
+            "fail",
+        ),
+        (
+            unittest(&[&asked], 3, "failures=1, errors=1"),
+            "fail",
+            "fail",
+        ),
+        (
+            unittest(&[&asked], 2, "errors=1") + "\n1 error in 0.10s",
+            "fail",
+            "fail",
+        ),
+    ] {
+        assert_eq!(grade(&run, 1, &RunFacts::of(&out)), graded, "{out}");
+        assert_eq!(read("python3 -m unittest", &out).outcome, outcome, "{out}");
+    }
+    // The same for a file of node's: its words are the whole of what it says.
+    let run = split_command("npm test").unwrap();
+    for (says, graded) in [
+        ("Could not find 'handles'", "none"),
+        ("Could not find 'handles' in the report", "fail"),
+        ("# pass 3\n# fail 1\nCould not find 'handles'", "fail"),
+    ] {
+        assert_eq!(grade(&run, 1, &RunFacts::of(says)), graded, "{says}");
+    }
+    // `cargo test | tail` over a pass can end with the doc tests, of which there are none. A test
+    // binary that knew no such argument leaves nothing of the kind.
+    let refused = run_named("cargo-unknown-test-flag");
+    let seen = read(&format!("{} 2>&1 | tail -3", refused.cmd), &refused.out);
+    assert_eq!((seen.outcome, seen.by), ("unknown", "empty"));
+    // Nor does it speak for another run beside it.
+    for (other, outcome) in [("cargo-one-fail", "fail"), ("cargo-pass", "pass")] {
+        let both = format!("{}{}", refused.out, run_named(other).out);
+        assert_eq!(read("make test", &both).outcome, outcome, "{other}");
     }
 }
 
