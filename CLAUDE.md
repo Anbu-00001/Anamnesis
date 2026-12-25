@@ -115,7 +115,10 @@ not the same as knowing how sure to be (calibration).** The report shows both.
   gate every model-facing hook output and the MCP instructions consult. An unreadable file
   reads as no trial, so a fault can only leave the tool ON. Grading and the logs
   (`outcomes.jsonl`: one line per test run and per edit, `pin::log_outcome`/`log_edit`) run in
-  both arms; never gate them, they are the measurement.
+  both arms; never gate them, they are the measurement. The trial's outcome is a line's `graded`,
+  else its `seen` (addendum 4, note of 2026-12-25). For seven weeks no line had one, and the
+  report's self-test did not notice, because it read lines it had written itself:
+  `the_trial_report_finds_its_outcome_in_the_lines_the_hooks_write` feeds it real ones.
 - **Audit sampling** (`pin::audit_rate`, `ANAMNESIS_AUDIT_RATE`, opt-in): the hook draws a
   turn with chance π from a hash of session and prompt, so rewording cannot redraw it, and
   refuses that turn's bare after-edit test runs until they are pinned. **`ana where`** reads

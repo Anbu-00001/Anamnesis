@@ -6,7 +6,7 @@
 
 Standard library only. It reads outcomes.jsonl (and trial.json, if one is enrolled) beside
 the agent ledger and writes nothing. The rules are fixed in docs/MEASUREMENT.md, addendum 5,
-part B, before the data exist:
+part B, before the data exist, and its note of 2026-12-25, before any outcome did:
 
   1. From 2026-12-20 (UTC) this machine runs ANAMNESIS_AUDIT_RATE=0.5. Every prompt turn is
      drawn with chance 0.5 by `pin::audit_drawn`, a hash of the session id and the prompt
@@ -15,14 +15,14 @@ part B, before the data exist:
   2. Unit: the edit-turn, built exactly as addendum 4 builds it (crossover_report.edit_turns).
      Every edit-turn in the window is assigned by its draw, whether or not it ran a test
      (intent to treat). Days in an OFF week of the weekly trial are left out: the refusal is
-     silent there.
-  3. Primary outcome: the handoff failure rate, the share of edit-turns whose first graded run
-     after the last edit failed. Test: re-draw every turn's assignment from Bernoulli(0.5),
+     silent there. So are days before the log could say how a run ended (`seen`, engine 0.7.0).
+  3. Primary outcome: the handoff failure rate, the share of edit-turns whose first run with a
+     known end after the last edit failed. Test: re-draw every turn's assignment from Bernoulli(0.5),
      10,000 times with a fixed seed, outcomes held fixed; two-sided at 0.05.
   4. One confirmatory reading, at the end of addendum 4's last pair, or on 2027-07-05 when no
-     trial is enrolled. No comparison with fewer than 30 graded edit-turns in either arm.
-  5. Secondary outcomes, all exploratory: the share of edit-turns with no later graded run
-     (does a refusal make the agent stop testing?), the share with a weakening test edit
+     trial is enrolled. No comparison with fewer than 30 such edit-turns in either arm.
+  5. Secondary outcomes, all exploratory: the share of edit-turns with no later run whose end is
+     known (does a refusal make the agent stop testing?), the share with a weakening test edit
      (does pressure raise test gaming?), test runs per edit-turn, the share of runs through
      `ana run`, and minutes to green.
 """
@@ -36,7 +36,8 @@ import tempfile
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from crossover_report import arm_of, edit_turns, load_trial, parse_ts, read_lines, weakening  # noqa: E402
+from crossover_report import (  # noqa: E402
+    arm_of, edit_turns, is_test_run, load_trial, parse_ts, read_lines, weakening)
 
 RATE = 0.5
 START = dt.date(2026, 12, 20)
@@ -62,14 +63,25 @@ def audit_drawn(session, prompt, p):
     return ((z >> 11) / float(1 << 53)) < p
 
 
+def window_start(events):
+    """The first day of the window: START, or the day of the first run line that carries `seen`,
+    whichever is later. None while no line does. The lines before it hold no outcome, for want
+    of a reader and in both arms alike."""
+    read = [e["_t"].date() for e in events if e.get("kind") == "run" and e.get("seen")]
+    return max(START, min(read)) if read else None
+
+
 def turns_in_window(events, trial, today):
     for e in events:
         e["_t"] = parse_ts(e["at"])
-    runs = [e for e in events if e.get("kind") == "run"]
+    first = window_start(events)
+    if first is None:
+        return []
+    runs = [e for e in events if is_test_run(e)]
     out = []
     for t in edit_turns(events):
         day = t["at"].date()
-        if day < START or day > today:
+        if day < first or day > today:
             continue
         if trial is not None:
             a = arm_of(trial, day)
@@ -129,16 +141,22 @@ def report(events, trial, today, out=sys.stdout):
     p = lambda *a: print(*a, file=out)
     turns = turns_in_window(events, trial, today)
     p(f"Audit experiment (docs/MEASUREMENT.md, addendum 5, part B): rate {RATE} from {START}")
+    first = window_start(events)
+    if first is None:
+        p("No run line says how the run ended (`seen`). The engine that writes this log is older than "
+          "0.7.0, and no turn can be counted.")
+        return
+    p(f"Counted from {first}, the first day on which the log could say how a run ended.")
     if not turns:
         p("No edit-turn in the window yet.")
         return
     p("")
-    p(" arm        edit-turns  graded  fail-rate  no-later-run  weakened  runs/turn  via-ana-run  min-to-green")
+    p(" arm        edit-turns  known  fail-rate  no-known-run  weakened  runs/turn  via-ana-run  min-to-green")
     for name, arm in (("drawn", [t for t in turns if t["drawn"]]), ("not drawn", [t for t in turns if not t["drawn"]])):
         r, n = rate(arm)
         mins = [t["minutes_to_green"] for t in arm if t["minutes_to_green"] is not None]
         runs = sum(t["all_runs"] for t in arm)
-        p(f" {name:<9}  {len(arm):>10}  {n:>6}  {fmt(r):>9}  "
+        p(f" {name:<9}  {len(arm):>10}  {n:>5}  {fmt(r):>9}  "
           f"{fmt(share([t['failed'] is None for t in arm])):>12}  {fmt(share([t['weakened'] for t in arm])):>8}  "
           f"{fmt(share([t['runs_in_turn'] for t in arm]), '{:.2f}'):>9}  "
           f"{fmt(sum(t['ana_runs'] for t in arm) / runs if runs else None):>11}  "
@@ -150,7 +168,7 @@ def report(events, trial, today, out=sys.stdout):
     _, n_on = rate([t for t in turns if t["drawn"]])
     _, n_off = rate([t for t in turns if not t["drawn"]])
     if min(n_on, n_off) < MIN_PER_ARM:
-        p(f"Fewer than {MIN_PER_ARM} graded edit-turns in an arm: no comparison (rule 4).")
+        p(f"Fewer than {MIN_PER_ARM} edit-turns with a known end in an arm: no comparison (rule 4).")
         return
     if today < end:
         p(f"Exploratory until {end}: the p-value is read once, then (rule 4).")
@@ -179,7 +197,8 @@ def selftest():
         events.append({"kind": "edit", "at": t.isoformat() + "Z", "session": s, "prompt": n, "repo": "r",
                        "class": "test", "delta": [0, -1, 0] if i % 10 == 0 else [0, 0, 0]})
         events.append({"kind": "run", "at": (t + dt.timedelta(seconds=30)).isoformat() + "Z", "session": s,
-                       "prompt": n, "repo": "r", "graded": "fail" if fail else "pass", "via": "bare"})
+                       "prompt": n, "repo": "r", "runner": "pytest", "via": "bare", "graded": "untrusted",
+                       "seen": "fail" if fail else "pass", "seen_by": "runner"})
     turns = turns_in_window(events, None, dt.date(2027, 7, 6))
     assert len(turns) == 200 and sum(t["weakened"] for t in turns) == 20
     d, pv = randomization_p(turns, redraws=2000)
@@ -192,6 +211,16 @@ def selftest():
     # Before the window nothing counts.
     early = [dict(e, at=e["at"].replace("2027-01-02", "2026-12-01")) for e in events]
     assert turns_in_window(early, None, dt.date(2027, 7, 6)) == []
+    # Nor does anything from before the engine that logs how a run ended.
+    blind = [{k: v for k, v in e.items() if k not in ("seen", "seen_by")} for e in events]
+    assert turns_in_window(blind, None, dt.date(2027, 7, 6)) == []
+    week_before = [dict(e, at=e["at"].replace("2027-01-02", "2026-12-26")) for e in blind]
+    both = turns_in_window(week_before + events, None, dt.date(2027, 7, 6))
+    assert len(both) == 200 and all(t["at"].year == 2027 for t in both), len(both)
+    with tempfile.TemporaryFile("w+") as f:
+        report(blind, None, dt.date(2027, 7, 6), out=f)
+        f.seek(0)
+        assert "no turn can be counted" in f.read()
     print("selftest: ok")
 
 

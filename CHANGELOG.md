@@ -16,6 +16,11 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   run, a piped one and one through `ana run`, and it never settles a claim. The formats are
   checked against 222 captured runs of cargo, pytest, unittest, node, npm, vitest, jest, mocha,
   go, make, ctest, dart, flutter and gradle (`src/seen.rs`, `tests/runner_output.rs`).
+- The two reports read that outcome. `crossover_report.py` and `audit_report.py` take a run's
+  end from `graded`, else from `seen`, and leave out an `ana run` of something that is no known
+  test runner, since run bare it leaves no line. The first opens with how many runs the log can
+  say the end of, in capitals when that is under half in either arm (MEASUREMENT.md, notes of
+  2026-12-25).
 - The `shell_edit` line in `outcomes.jsonl` fired on a substring floor that counted every
   read-only `python3 - <<EOF` and every write to `/tmp`: 1,581 shell edits beside 300 tool
   edits on one machine. It now fires on the files a command writes (`surface::shell_writes`,
@@ -23,6 +28,11 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   script that calls a write and quotes a kept path or none (`surface::script_writes`, logged
   as `script`). Lines gain `hows`; `classes` now come from the written paths. Logging only:
   nothing the model sees changes (MEASUREMENT.md, addendum 5, note of 2026-11-27).
+
+### Changed
+
+- `ana trial start` refuses a start before Monday 2027-01-18 (it was 2027-01-04). The trial was
+  postponed before any data, until its outcome log has been seen to work.
 
 ## [0.6.1] — 2026-11-21
 

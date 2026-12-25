@@ -924,14 +924,68 @@ fn the_outcome_line_says_how_a_run_ended_whichever_way_it_was_typed() {
 /// Write a trial whose current week is OFF: it started this Monday and its one pair
 /// opens with the OFF week.
 fn enrol_off_this_week(s: &Setup) {
+    enrol(s, false);
+}
+
+/// Write a trial of one pair that started this Monday, its first week ON or OFF.
+fn enrol(s: &Setup, on_first: bool) {
     use chrono::Datelike;
     let today = chrono::Utc::now().date_naive();
     let monday = today - chrono::Duration::days(i64::from(today.weekday().num_days_from_monday()));
     let trial = serde_json::json!({
-        "v": 1, "id": "t1", "seed": 1, "start": monday, "on_first": [false],
+        "v": 1, "id": "t1", "seed": 1, "start": monday, "on_first": [on_first],
         "protocol": "test", "engine": "test", "created_at": "2026-11-07T00:00:00Z"
     });
     fs::write(s.dir.join("trial.json"), trial.to_string()).unwrap();
+}
+
+/// The weekly trial's report finds its outcome in the lines the hooks write. Its own
+/// self-test wrote `"graded": "fail"` for itself and passed for as long as no real line said
+/// so. Linux only: it needs `python3`.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_trial_report_finds_its_outcome_in_the_lines_the_hooks_write() {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("validation/crossover_report.py");
+    let (out, _) = captured_run("pytest-1fail-3pass");
+    let told = format!(
+        "{}\n[ab12cd] resolved FALSE.  you said 80%  →  Brier 0.640 on this one\n",
+        out.trim_end()
+    );
+    for (on, command, printed) in [
+        (false, "pytest -q 2>&1 | tail -30", &out),
+        (true, "ana run ab12cd -- pytest -q 2>&1 | tail -30", &told),
+    ] {
+        let s = setup(&format!("trial_report_{on}"));
+        enrol(&s, on);
+        let mut edit: serde_json::Value = serde_json::from_str(&fixture("pass_echo")).unwrap();
+        edit["tool_name"] = "Edit".into();
+        edit["tool_input"] = serde_json::json!({
+            "file_path": "/work/project/a.py", "old_string": "1", "new_string": "2"
+        });
+        hook(&s, "post-tool", &edit.to_string());
+        finished(&s, command, 0, printed);
+        let report = Command::new("python3")
+            .arg(&script)
+            .arg("--ledger")
+            .arg(&s.ledger)
+            .output()
+            .expect("python3");
+        let text = String::from_utf8_lossy(&report.stdout).to_string();
+        let row = text
+            .lines()
+            .find(|l| l.trim_start().starts_with("1  "))
+            .unwrap_or_else(|| panic!("{text}{}", String::from_utf8_lossy(&report.stderr)));
+        let arm = if on { "on" } else { "off" };
+        // Week 1 of its arm: one turn that edited, and its next run failed.
+        assert!(
+            row.split_whitespace()
+                .collect::<Vec<_>>()
+                .starts_with(&["1", arm, "1"])
+                && row.contains("1.000"),
+            "`{command}`: {row}\n{text}"
+        );
+        let _ = fs::remove_dir_all(&s.dir);
+    }
 }
 
 /// In an OFF week nothing reaches the model, and the grader and the logs keep working.

@@ -12,8 +12,9 @@ use chrono::{Datelike, Duration, NaiveDate, Utc, Weekday};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-/// The protocol says the trial starts no earlier than this Monday.
-pub const EARLIEST: (i32, u32, u32) = (2027, 1, 4);
+/// The protocol says the trial starts no earlier than this Monday. It first said 2027-01-04,
+/// when the outcome log could not yet say how a run ended (addendum 4, note of 2026-12-25).
+pub const EARLIEST: (i32, u32, u32) = (2027, 1, 18);
 /// Thirteen pairs of weeks, the number the addendum's power figures are for.
 pub const DEFAULT_PAIRS: u32 = 13;
 
@@ -237,8 +238,9 @@ mod tests {
 
     #[test]
     fn the_start_is_a_future_monday_no_earlier_than_the_protocol_allows() {
-        assert_eq!(default_start(d(2026, 11, 7)), d(2027, 1, 4));
-        assert_eq!(default_start(d(2027, 1, 4)), d(2027, 1, 11));
+        assert_eq!(default_start(d(2026, 11, 7)), d(2027, 1, 18));
+        assert_eq!(default_start(d(2027, 1, 4)), d(2027, 1, 18));
+        assert_eq!(default_start(d(2027, 1, 18)), d(2027, 1, 25));
         assert_eq!(default_start(d(2027, 2, 3)), d(2027, 2, 8));
         let dir = std::env::temp_dir().join(format!("ana_trial_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -248,11 +250,14 @@ mod tests {
         assert!(start(&ledger, Some(d(2027, 1, 5)), 13, today)
             .unwrap_err()
             .contains("Monday"));
-        assert!(start(&ledger, Some(d(2026, 12, 28)), 13, today)
-            .unwrap_err()
-            .contains("no earlier"));
+        // 2027-01-04 is the start the protocol first named, and moved.
+        for too_early in [d(2026, 12, 28), d(2027, 1, 4), d(2027, 1, 11)] {
+            assert!(start(&ledger, Some(too_early), 13, today)
+                .unwrap_err()
+                .contains("no earlier"));
+        }
         let t = start(&ledger, None, 13, today).unwrap();
-        assert_eq!(t.start, d(2027, 1, 4));
+        assert_eq!(t.start, d(2027, 1, 18));
         assert_eq!(t.on_first.len(), 13);
         assert_eq!(load(&ledger), Some(t));
         assert!(start(&ledger, None, 13, today)

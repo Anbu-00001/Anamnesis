@@ -386,6 +386,41 @@ about ten points or more over six months.
 - anything about other people's agents, which needs other people to run the same protocol and
   publish their e-values.
 
+**Dated note, 2026-12-25, before any trial data: the outcome could not have been read, and the
+trial moves.** Seven weeks after it began, the outcome log held 1,996 run lines and not one said
+pass or fail. Rule 1 counted a run once the grader had graded it. The grader needs an exit status
+that nothing could have swallowed, and agents pipe or chain nearly every run, or send it through
+`ana run`, which grades its own claim and leaves the hook nothing to grade. The trial would have
+run for six months and ended without an outcome. Nothing said so: `outcome_coverage.py` asks
+whether a run leaves a line, not what the line says, and the report's self-test read lines it had
+written itself. What changes:
+
+- **The trial of 2027-01-04 did not take place.** The owner postponed it on 2026-12-25 and took
+  back the enrolment, so no week was ever ON or OFF under it. A new trial draws its order anew
+  and starts no earlier than Monday 2027-01-18 (`trial::EARLIEST`). It waits until the release
+  with this fix is installed on the machine and its log has been seen to say how runs end.
+- **Rule 1, how a run ended.** A run line (`v: 3`) also carries `seen`: `pass`, `fail` or
+  `unknown`, read from the line the runner itself prints when it is done, the same way for a bare
+  run, a piped one and one through `ana run`; and `seen_by`, what that rests on (`src/seen.rs`).
+  A run ended as `graded` says where that is pass or fail, else as `seen` says. "First graded
+  test run" now reads "first test run whose end is known". The rest of rule 1 stands.
+- **Rule 1, which runs count.** An `ana run` of something that is no known test runner, a
+  project's own script say (`runner: other`), is left out in both arms. Run bare, the same script
+  leaves no line, so counting it would give ON weeks a kind of run OFF weeks cannot have.
+- **Rule 4** takes its 90% over all run lines, and rule 5's count of `ana` calls does too. Over
+  graded lines both would have been empty.
+- **The report opens with what the log can say:** test runs whose end is known, per arm and form,
+  and why the others' are not. Below half in either arm it says in capitals that the log is to be
+  repaired before anything else is read.
+- **Two more readings, exploratory:** without the runs of which only `ana run`'s own words were
+  visible, which an OFF week seldom has, and with only those turns whose first later run could be
+  read.
+
+Rules 2, 3 and 6, the pairs, the draw and the power figures stand. What is weaker than an exit
+status: a program can print any line it likes. `| head -5` can cut off a failure that came after
+five test binaries that passed, and a filter that shows only failures shows a failure and never a
+pass.
+
 ## Addendum 5, 2026-11-08: the test surface, and the refusal as an experiment, before any data
 
 Written before the logger below had recorded a line, and before addendum 4's first week. Two
@@ -511,6 +546,15 @@ writes, `git commit -F - <<`. 1,352 were gained: `rm`, `>>`, plain redirects and
 audit reminders' `after_edit` keeps the old floor, deliberately generous, until the trial
 clears. Lines before this date keep the old meaning: a reading of shell-only edit-turns uses
 lines from 2026-11-27 on, or says it mixes the two.
+
+**Dated note, 2026-12-25, on part B: what it has collected so far holds no outcome.** Since
+2026-12-20 the audit has drawn turns at 0.5, as registered. Its primary outcome is addendum 4's
+and had the same hole: of the 207 run lines written since that day, none says pass or fail (the
+note of this date in addendum 4). The engine on the machine changes with the release that logs
+`seen`. `audit_report.py` counts edit-turns from the first day on which a run line carries it, or
+from 2026-12-20 if that is later, prints that day, and leaves earlier turns out of both arms. The
+draw, the test, the 30 turns an arm and the end date stand. No outcome had been looked at when
+this was written, because there was none to look at.
 
 ## Running it
 

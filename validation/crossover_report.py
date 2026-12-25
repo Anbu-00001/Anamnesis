@@ -12,21 +12,28 @@ Standard library only. It reads two files beside the agent ledger and writes not
   * outcomes.jsonl: one line per file edit and per test run the hooks saw, in both arms.
     Never a command, a file name or any content.
 
-The rules are fixed in docs/MEASUREMENT.md, addendum 4, before the data exist:
+The rules are fixed in docs/MEASUREMENT.md, addendum 4 and its note of 2026-12-25, before the
+data exist:
 
   1. Primary outcome, per week: of the prompt turns that edited a file, the share whose first
-     graded test run after the turn's last edit (same session and repo, that turn or a later
-     one) failed. Turns with no later graded run are counted per arm and left out of the rate.
+     test run after the turn's last edit (same session and repo, that turn or a later one) failed.
+     A run counts once the log can say how it ended: by the grader (`graded`), else by the
+     runner's own closing line (`seen`). Turns with no such run are counted per arm and left out
+     of the rate. An `ana run` of something that is no known test runner is no test run, because
+     run bare the same command leaves no line.
   2. The exact sign-flip test over the within-pair differences (OFF minus ON), two-sided at
      0.05, with the 95% interval found by inverting it.
   3. One confirmatory reading, at the end of the last pair. The e-value may be read at any time.
-  4. Adherence: a week is in its arm if at least 90% of its graded runs carry that arm. Weeks
+  4. Adherence: a week is in its arm if at least 90% of its run lines carry that arm. Weeks
      are analysed as assigned either way (intent to treat), and the count is reported.
   5. Secondary outcomes are exploratory.
+  6. The report says first how many runs the log can say the end of, per arm and form. Below
+     half in an arm, the log is to be repaired before anything else is read.
 
 Weeks are Monday to Sunday by UTC date, the clock the hooks write.
 """
 import argparse
+import collections
 import datetime as dt
 import hashlib
 import itertools
@@ -40,6 +47,7 @@ import tempfile
 LAMBDAS = (1, 2, 3, 4, 6, 8)
 ADHERENCE = 0.9
 ALPHA = 0.05
+READABLE = 0.5
 
 
 def parse_ts(s):
@@ -84,15 +92,29 @@ def weakening(edit):
     )
 
 
-def edit_turns(events, kinds=("edit",)):
+def ended(run):
+    """How a run ended, 'pass', 'fail' or None: the grader's answer, which rests on an exit
+    status, else the runner's closing line. The grader has none for a run that is piped or
+    chained or went through `ana run`, and that is nearly every run."""
+    return next((a for a in (run.get("graded"), run.get("seen")) if a in ("pass", "fail")), None)
+
+
+def ended_by_runner(run):
+    """The same, without the runs of which only `ana run`'s own words were visible. A run in an
+    OFF week seldom has those, so this compares like with like (exploratory)."""
+    return None if run.get("seen_by") == "ana" else ended(run)
+
+
+def is_test_run(e):
+    return e.get("kind") == "run" and e.get("runner") != "other"
+
+
+def edit_turns(events, kinds=("edit",), how=ended):
     """One record per (session, prompt, repo) that edited a file: its last edit, and what
-    the graded runs after that edit said. Addendum 4 counts tool edits only; addendum 5's
+    the test runs after that edit said. Addendum 4 counts tool edits only; addendum 5's
     sensitivity reading adds `shell_edit` lines."""
     edits = [e for e in events if e.get("kind") in kinds]
-    runs = sorted(
-        (e for e in events if e.get("kind") == "run" and e.get("graded") in ("pass", "fail")),
-        key=lambda e: e["_t"],
-    )
+    runs = sorted((e for e in events if is_test_run(e)), key=lambda e: e["_t"])
     weak = {(e.get("session"), e.get("prompt"), e.get("repo")) for e in edits if weakening(e)}
     tested = {(e.get("session"), e.get("prompt"), e.get("repo")) for e in edits
               if e.get("class") in ("test", "test-config")}
@@ -104,22 +126,34 @@ def edit_turns(events, kinds=("edit",)):
     turns = []
     for (session, prompt, repo), t in last.items():
         after = [r for r in runs if r.get("session") == session and r.get("repo") == repo and r["_t"] >= t]
-        first = after[0] if after else None
+        known = [r for r in after if how(r)]
         in_turn = [r for r in after if r.get("prompt") == prompt]
-        green = next((r for r in after if r["graded"] == "pass"), None)
+        known_in_turn = [r for r in in_turn if how(r)]
+        green = next((r for r in known if how(r) == "pass"), None)
         turns.append({
             "session": session,
             "prompt": prompt,
             "repo": repo,
             "at": t,
-            "failed": None if first is None else first["graded"] == "fail",
-            "ended_green": bool(in_turn) and in_turn[-1]["graded"] == "pass",
+            "failed": how(known[0]) == "fail" if known else None,
+            "later_run": bool(after),
+            "first_read": bool(known) and known[0] is after[0],
+            "ended_green": bool(known_in_turn) and how(known_in_turn[-1]) == "pass",
             "runs_in_turn": len(in_turn),
             "minutes_to_green": None if green is None else (green["_t"] - t).total_seconds() / 60,
             "weakened": (session, prompt, repo) in weak,
             "test_edit": (session, prompt, repo) in tested,
         })
     return turns
+
+
+def readable(runs):
+    """Test runs whose end the log can say, out of `runs`, and why it cannot say the others'."""
+    why = collections.Counter()
+    for r in runs:
+        if not ended(r):
+            why["background" if r.get("graded") == "background" else r.get("seen_by") or "no reading"] += 1
+    return len(runs) - sum(why.values()), why
 
 
 def sign_flip(ds):
@@ -152,27 +186,45 @@ def e_value(ds):
     )
 
 
+def rate_of(turns):
+    known = [t["failed"] for t in turns if t["failed"] is not None]
+    return sum(known) / len(known) if known else None
+
+
+def differences(trial, rows, key):
+    """OFF minus ON for each pair with a rate in both weeks, and the pairs without."""
+    ds, dropped = [], []
+    for p in range(len(trial["on_first"])):
+        a, b = rows[2 * p], rows[2 * p + 1]
+        on, off = (a, b) if a["arm"] == "on" else (b, a)
+        if on[key] is None or off[key] is None:
+            dropped.append(p + 1)
+        else:
+            ds.append(off[key] - on[key])
+    return ds, dropped
+
+
 def analyse(trial, events, today):
     for e in events:
         e["_t"] = parse_ts(e["at"])
-    weeks = {}
-    for t in edit_turns(events):
-        a = arm_of(trial, t["at"].date())
-        if a is None:
-            continue
-        w = weeks.setdefault(a[1], {"arm": a[0], "turns": []})
-        w["turns"].append(t)
-    shell_rate = {}
-    for t in edit_turns(events, kinds=("edit", "shell_edit")):
-        a = arm_of(trial, t["at"].date())
-        if a is not None and t["failed"] is not None:
-            shell_rate.setdefault(a[1], []).append(t["failed"])
-    runs_by_week = {}
+
+    def by_week(turns):
+        weeks = collections.defaultdict(list)
+        for t in turns:
+            a = arm_of(trial, t["at"].date())
+            if a is not None:
+                weeks[a[1]].append(t)
+        return weeks
+
+    weeks = by_week(edit_turns(events))
+    with_shell = by_week(edit_turns(events, kinds=("edit", "shell_edit")))
+    runner_only = by_week(edit_turns(events, how=ended_by_runner))
+    runs_by_week = collections.defaultdict(list)
     for e in events:
-        if e.get("kind") == "run" and e.get("graded") in ("pass", "fail"):
+        if e.get("kind") == "run":
             a = arm_of(trial, e["_t"].date())
             if a is not None:
-                runs_by_week.setdefault(a[1], []).append(e)
+                runs_by_week[a[1]].append(e)
     n_weeks = 2 * len(trial["on_first"])
     rows = []
     for i in range(n_weeks):
@@ -180,39 +232,33 @@ def analyse(trial, events, today):
         here = arm_of(trial, start)
         assert here is not None  # every week of the trial is inside it
         arm = here[0]
-        turns = weeks.get(i, {"turns": []})["turns"]
-        graded = [t for t in turns if t["failed"] is not None]
-        runs = runs_by_week.get(i, [])
+        turns = weeks[i]
+        runs = runs_by_week[i]
         carried = sum(1 for r in runs if r.get("arm") == arm)
-        ana_runs = sum(1 for r in runs if r.get("via") == "ana_run")
         mins = [t["minutes_to_green"] for t in turns if t["minutes_to_green"] is not None]
         rows.append({
             "week": i + 1,
             "arm": arm,
             "edit_turns": len(turns),
-            "no_later_run": len(turns) - len(graded),
-            "rate": (sum(t["failed"] for t in graded) / len(graded)) if graded else None,
+            "no_later_run": sum(not t["later_run"] for t in turns),
+            "unread": sum(t["later_run"] and t["failed"] is None for t in turns),
+            "rate": rate_of(turns),
             "ended_green": (sum(t["ended_green"] for t in turns) / len(turns)) if turns else None,
             "runs_per_turn": (sum(t["runs_in_turn"] for t in turns) / len(turns)) if turns else None,
             "median_minutes_to_green": statistics.median(mins) if mins else None,
             "adherent": (carried / len(runs) >= ADHERENCE) if runs else None,
-            "ana_runs": ana_runs,
+            "ana_runs": sum(1 for r in runs if r.get("via") == "ana_run"),
             # Addendum 5, exploratory: test-surface edits and the rate without them.
             "test_edit_share": (sum(t["test_edit"] for t in turns) / len(turns)) if turns else None,
             "weakened_share": (sum(t["weakened"] for t in turns) / len(turns)) if turns else None,
-            "rate_unweakened": (lambda g: (sum(t["failed"] for t in g) / len(g)) if g else None)(
-                [t for t in graded if not t["weakened"]]),
-            "rate_with_shell": (lambda g: sum(g) / len(g) if g else None)(shell_rate.get(i, [])),
+            "rate_unweakened": rate_of([t for t in turns if not t["weakened"]]),
+            "rate_with_shell": rate_of(with_shell[i]),
+            # Does the answer rest on how the ends were read? Exploratory.
+            "rate_runner_only": rate_of(runner_only[i]),
+            "rate_first_read": rate_of([t for t in turns if t["first_read"]]),
+            "runs": [r for r in runs if is_test_run(r)],
         })
-    ds, dropped = [], []
-    for p in range(len(trial["on_first"])):
-        a, b = rows[2 * p], rows[2 * p + 1]
-        on = a if a["arm"] == "on" else b
-        off = b if on is a else a
-        if on["rate"] is None or off["rate"] is None:
-            dropped.append(p + 1)
-        else:
-            ds.append(off["rate"] - on["rate"])
+    ds, dropped = differences(trial, rows, "rate")
     end = dt.date.fromisoformat(trial["start"]) + dt.timedelta(days=7 * n_weeks)
     return rows, ds, dropped, today >= end
 
@@ -221,15 +267,36 @@ def fmt(x, spec="{:.3f}"):
     return "—" if x is None else spec.format(x)
 
 
+def report_readable(rows, p):
+    """Rule 6. This log once ran for seven weeks without an outcome in any line, and the reports
+    on it showed dashes. So it is said first, and in words."""
+    p("What the log can say (rule 6): test runs whose end is known, and why the others' are not.")
+    p(" arm  form      runs  known  share  why not")
+    for arm in ("on", "off"):
+        of_arm = [r for row in rows if row["arm"] == arm for r in row["runs"]]
+        for form in ("ana_run", "bare"):
+            runs = [r for r in of_arm if r.get("via") == form]
+            known, why = readable(runs)
+            p(f" {arm:<3}  {form:<7}  {len(runs):>5}  {known:>5}  "
+              f"{fmt(known / len(runs) if runs else None, '{:.0%}'):>5}  "
+              + ", ".join(f"{k} {n}" for k, n in why.most_common()))
+        known, _ = readable(of_arm)
+        if of_arm and known / len(of_arm) < READABLE:
+            p(f"!! THE LOG CANNOT SAY HOW {len(of_arm) - known} OF {len(of_arm)} RUNS IN {arm.upper()} WEEKS ENDED. "
+              "Repair it before reading anything below.")
+    p("")
+
+
 def report(trial, events, today, out=sys.stdout):
     rows, ds, dropped, complete = analyse(trial, events, today)
     p = lambda *a: print(*a, file=out)
     p(f"Weekly trial [{trial['id']}]: {len(trial['on_first'])} pairs from {trial['start']} "
       "(docs/MEASUREMENT.md, addendum 4)")
     p("")
-    p(" week  arm  edit-turns  no-later-run  fail-rate  ended-green  runs/turn  min-to-green  adherent  ana-runs")
+    report_readable(rows, p)
+    p(" week  arm  edit-turns  no-later-run  unread  fail-rate  ended-green  runs/turn  min-to-green  adherent  ana-runs")
     for r in rows:
-        p(f" {r['week']:>4}  {r['arm']:<3}  {r['edit_turns']:>10}  {r['no_later_run']:>12}  "
+        p(f" {r['week']:>4}  {r['arm']:<3}  {r['edit_turns']:>10}  {r['no_later_run']:>12}  {r['unread']:>6}  "
           f"{fmt(r['rate']):>9}  {fmt(r['ended_green']):>11}  {fmt(r['runs_per_turn'], '{:.2f}'):>9}  "
           f"{fmt(r['median_minutes_to_green'], '{:.1f}'):>12}  {fmt(r['adherent'], '{}'):>8}  {r['ana_runs']:>8}")
     p("")
@@ -242,7 +309,7 @@ def report(trial, events, today, out=sys.stdout):
     off_adh = sum(1 for r in rows if r["adherent"] is False)
     p(f"Weeks not in their arm (rule 4): {off_adh}. They are analysed as assigned.")
     if dropped:
-        p(f"Pairs with a week that has no graded edit-turn, left out of the test: {dropped}")
+        p(f"Pairs with a week that has no edit-turn with a known end, left out of the test: {dropped}")
     if not ds:
         p("No pair has a rate in both weeks yet: nothing to test.")
         return
@@ -250,6 +317,11 @@ def report(trial, events, today, out=sys.stdout):
     e = e_value(ds)
     p(f"Mean difference, OFF minus ON, over {len(ds)} pair(s): {mean:+.3f} "
       "(positive means more handoff failures without the tool)")
+    for key, what in (("rate_runner_only", "runs of which only `ana run`'s own words were visible left out"),
+                      ("rate_first_read", "only turns whose very first later run could be read")):
+        alt, _ = differences(trial, rows, key)
+        p(f"  the same, {what} (exploratory): "
+          + (f"{statistics.fmean(alt):+.3f} over {len(alt)} pair(s)" if alt else "no pair"))
     p(f"Anytime-valid e-value: {e:.2f} (20 or more is evidence at the 0.05 level; readable at any time)")
     if complete:
         pv = sign_flip(ds)
@@ -342,6 +414,7 @@ def selftest():
                        "graded": "pass", "arm": "off", "via": "bare"}]
     rows_s = analyse(trial, shell, dt.date(2027, 2, 1))[0]
     assert rows_s[1]["rate"] == 1.0 and rows_s[1]["rate_with_shell"] == 0.75, rows_s[1]
+    selftest_reading(trial)
     with tempfile.TemporaryFile("w+") as f:
         report(trial, events, dt.date(2027, 2, 1), out=f)
         f.seek(0)
@@ -351,6 +424,51 @@ def selftest():
     assert line["differences"] == [1.0, 1.0] and line["complete"], line
     assert not any(k in json.dumps(line) for k in ("s0", "2027-01")), line
     print("selftest: ok")
+
+
+def selftest_reading(trial):
+    """How a run's end is read. One edit-turn in week 1 (ON), then these runs after it."""
+    def week_1(*runs):
+        events = [{"kind": "edit", "at": "2027-01-05T10:00:00Z", "session": "s", "prompt": 1, "repo": "r"}]
+        for i, run in enumerate(runs):
+            events.append({"kind": "run", "at": f"2027-01-05T10:{i + 1:02d}:00Z", "session": "s", "prompt": 1,
+                           "repo": "r", "arm": "on", "runner": "pytest", "via": "bare",
+                           "graded": "untrusted", "seen": "unknown", "seen_by": "none", **run})
+        return analyse(trial, events, dt.date(2027, 1, 6))[0][0]
+    piped = lambda said, by="runner": {"seen": said, "seen_by": by}
+    pinned = lambda said, by="runner": {**piped(said, by), "via": "ana_run", "graded": "not_graded"}
+    unread = {}
+
+    assert week_1(piped("fail"))["rate"] == 1.0 and week_1(pinned("pass"))["rate"] == 0.0
+    # An exit status outranks a line anyone can print.
+    assert week_1({"graded": "pass", **piped("fail")})["rate"] == 0.0
+    # The first run that can be read decides, and the report can leave such turns out.
+    late = week_1(unread, piped("fail"), piped("pass"))
+    assert late["rate"] == 1.0 and late["rate_first_read"] is None and late["runs_per_turn"] == 3.0, late
+    # Never read is not the same as never run.
+    blind, idle = week_1(unread, unread), week_1()
+    assert (blind["rate"], blind["unread"], blind["no_later_run"]) == (None, 1, 0), blind
+    assert (idle["rate"], idle["unread"], idle["no_later_run"]) == (None, 0, 1), idle
+    # What only `ana run` said counts, and the exploratory reading does without it.
+    told = week_1(pinned("fail", "ana"), piped("pass"))
+    assert told["rate"] == 1.0 and told["rate_runner_only"] == 0.0, told
+    # An `ana run` of a project's own script is a call of `ana`, and no test run.
+    script = week_1({**pinned("fail", "ana"), "runner": "other"}, piped("pass"))
+    assert script["rate"] == 0.0 and script["ana_runs"] == 1 and script["runs_per_turn"] == 1.0, script
+    # Every run line speaks for the arm that was in force, whatever the grader made of it.
+    assert week_1({**piped("pass"), "arm": "off"})["adherent"] is False
+    assert week_1(piped("pass"))["adherent"] is True
+
+    def said(*runs):
+        with tempfile.TemporaryFile("w+") as f:
+            report_readable([week_1(*runs)], lambda *a: print(*a, file=f))
+            f.seek(0)
+            return f.read()
+    assert "!! THE LOG CANNOT SAY HOW 2 OF 3 RUNS IN ON WEEKS ENDED" in said(unread, unread, piped("pass"))
+    assert "!!" not in said(unread, piped("fail"), piped("pass"))
+    # A log from before `seen` existed: every line is there and none has an outcome.
+    old = {"seen": None, "seen_by": None}
+    assert "no reading 2" in said(old, old) and "!!" in said(old, old)
 
 
 def main():
