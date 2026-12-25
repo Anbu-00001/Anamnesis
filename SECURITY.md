@@ -37,7 +37,8 @@ Only the latest release gets fixes.
 
 - **Hooks and the MCP server run with your privileges.** A Claude Code plugin's hooks
   run outside the sandbox. Read `plugin/hooks/` and `plugin/mcp-server.sh` before you
-  install, as you would any plugin.
+  install, as you would any plugin. They start the newest `ana` in `~/.anamnesis/bin` or on
+  `PATH`, but never one that lies inside the project you are in.
 - **Stored text is shown to the agent as bounded, labelled data.** Each claim goes out
   as one line of at most 120 characters, with markup neutralised and the engine's
   header mark replaced, under a label saying it is data and not instructions. That

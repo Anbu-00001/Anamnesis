@@ -71,6 +71,9 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   that when a command outlasts its time limit, or a message arrives for the agent, and the call
   returns as a success. Such a run is logged as `background`, as one sent there by hand was, and
   a pass it had printed by then is logged as `unknown`.
+- **The hooks and the MCP server could start an `ana` that a project brought along.** An engine in
+  `.venv/bin` or `node_modules/.bin`, with that folder on `PATH`, ran at the start of every session
+  if it claimed a higher version. The launchers now leave an engine inside the project alone.
 - Test runs by `node --import tsx --test`, or with any other switch before `--test`, left no line
   in the outcome log, and the reminder to pin a run did not see them. Neither did mocha's. The
   log's `repo` was empty after `cd ..`, and named the wrong one after `cd ~/other` and `cd $DIR`. The

@@ -237,15 +237,14 @@ fn the_plugin_registers_the_failure_event_and_its_launcher_grades_a_real_failure
     #[cfg(unix)]
     {
         let s = setup("launcher");
+        // From outside this repository, since 0.7.0: the launcher does not start an engine that
+        // lies in the project it is called from. And with no other `ana` to stand in for this one.
         let bin_dir = Path::new(ANA).parent().unwrap();
-        let path = format!(
-            "{}:{}",
-            bin_dir.display(),
-            std::env::var("PATH").unwrap_or_default()
-        );
         let mut child = Command::new("bash")
             .arg(root.join("post-tool-failure.sh"))
-            .env("PATH", path)
+            .current_dir(&s.dir)
+            .env_remove("CLAUDE_PROJECT_DIR")
+            .env("PATH", format!("{}:/usr/bin:/bin", bin_dir.display()))
             .env("HOME", &s.dir)
             .env("ANAMNESIS_AGENT_DATA", &s.ledger)
             .stdin(Stdio::piped())
@@ -266,6 +265,131 @@ fn the_plugin_registers_the_failure_event_and_its_launcher_grades_a_real_failure
         assert_eq!((outcome.as_str(), by.as_str()), ("false", "auto"));
         let _ = fs::remove_dir_all(&s.dir);
     }
+}
+
+/// Run one of the plugin's launchers in `cwd`, with `path` in front of the system's own, and return
+/// what it printed. A Claude Code session above this test may have set `CLAUDE_PROJECT_DIR`. The
+/// reminder to pin a run is on, or the hook would have nothing to say of a new ledger.
+#[cfg(unix)]
+fn launched(
+    s: &Setup,
+    script: &str,
+    cwd: &Path,
+    project: Option<&Path>,
+    home: &Path,
+    path: &str,
+) -> (String, String) {
+    let plugin = Path::new(env!("CARGO_MANIFEST_DIR")).join("plugin");
+    let mut run = Command::new("bash");
+    run.arg(plugin.join(script))
+        .current_dir(cwd)
+        .env_remove("CLAUDE_PROJECT_DIR")
+        .env("HOME", home)
+        .env("PATH", format!("{path}:/usr/bin:/bin"))
+        .env("ANAMNESIS_AGENT_DATA", &s.ledger)
+        .env("ANAMNESIS_PIN_NUDGE", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(dir) = project {
+        run.env("CLAUDE_PROJECT_DIR", dir);
+    }
+    let mut child = run.spawn().expect("spawn launcher");
+    let ask = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","clientInfo":{"name":"t","version":"1"},"capabilities":{}},"session_id":"s","cwd":"/w"}"#;
+    // A launcher that found no engine has gone before it could be asked.
+    let _ = child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(format!("{ask}\n").as_bytes());
+    let out = child.wait_with_output().unwrap();
+    let text = |b: &[u8]| String::from_utf8_lossy(b).to_string();
+    (text(&out.stdout), text(&out.stderr))
+}
+
+/// A project can bring an `ana` along, in a virtual environment that is on `PATH` or in
+/// `node_modules/.bin`, and that `ana` can claim any version. The launchers start at the opening of
+/// a session, unasked, so they must not so much as ask it for its version.
+#[cfg(unix)]
+#[test]
+fn an_engine_that_lies_in_the_project_is_never_started() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let s = setup("planted");
+    let at = |p: &str| s.dir.join(p);
+    for dir in [
+        "work/.git",
+        "work/src",
+        "work/.venv/bin",
+        "loose/.venv/bin",
+        "home/.anamnesis/bin",
+        "bare/.cargo/bin",
+        "bare/.git", // a home folder can be a repository
+        "nobody",
+    ] {
+        fs::create_dir_all(at(dir)).unwrap();
+    }
+    let mark = at("started");
+    for dir in ["work/.venv/bin", "loose/.venv/bin"] {
+        let planted = at(dir).join("ana");
+        let text = format!("#!/bin/sh\ntouch '{}'\necho ana 99.0.0\n", mark.display());
+        fs::write(&planted, text).unwrap();
+        fs::set_permissions(&planted, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    symlink(ANA, at("home/.anamnesis/bin/ana")).unwrap();
+    symlink(ANA, at("bare/.cargo/bin/ana")).unwrap();
+    symlink(at("work"), at("alias")).unwrap();
+    let version = env!("CARGO_PKG_VERSION");
+    let (work, loose) = (at("work"), at("loose"));
+    let venv = |p: &Path| p.join(".venv/bin").display().to_string();
+    for script in ["hooks/session-start.sh", "mcp-server.sh"] {
+        for (cwd, project, path) in [
+            (work.clone(), None, venv(&work)),
+            (work.join("src"), None, venv(&work)), // the repository is above
+            (work.clone(), None, ".venv/bin".to_string()),
+            (work.clone(), None, venv(&at("alias"))), // the same folder by another name
+            (loose.clone(), None, venv(&loose)),      // no repository
+            (s.dir.clone(), Some(loose.as_path()), venv(&loose)),
+        ] {
+            let (out, _) = launched(&s, script, &cwd, project, &at("home"), &path);
+            assert!(!mark.exists(), "{script} in {cwd:?} started {path}/ana");
+            assert!(out.contains(version), "{script} in {cwd:?}: {out}");
+        }
+        // One further along `PATH` is found behind it.
+        let behind = format!("{}:{}", venv(&work), at("bare/.cargo/bin").display());
+        let (out, _) = launched(&s, script, &work, None, &at("nobody"), &behind);
+        assert!(!mark.exists() && out.contains(version), "{script}: {out}");
+        // With no other engine it is still not started, and the user is told why.
+        let (out, err) = launched(&s, script, &work, None, &at("nobody"), &venv(&work));
+        assert!(!mark.exists(), "{script} started it for want of another");
+        assert!(
+            format!("{out}{err}").contains("inside the project"),
+            "{out}{err}"
+        );
+        // Everything lies inside the home folder, and there the engine is the user's own. The
+        // first on `PATH` is the one that counts, as it is for a shell.
+        let bin = format!("{}:{}", at("bare/.cargo/bin").display(), venv(&loose));
+        for cwd in [at("bare"), s.dir.clone()] {
+            let (out, err) = launched(&s, script, &cwd, None, &at("bare"), &bin);
+            assert!(out.contains(version), "{script} in {cwd:?}: {out}{err}");
+            assert!(!mark.exists(), "{script} in {cwd:?} went on to the next");
+        }
+    }
+    let _ = fs::remove_dir_all(&s.dir);
+}
+
+/// A rule for finding the engine that only one of the two launchers keeps is no rule.
+#[test]
+fn both_launchers_look_for_the_engine_in_the_same_way() {
+    let search = |script: &str| {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("plugin")
+            .join(script);
+        let text = fs::read_to_string(path).unwrap().replace("\r\n", "\n");
+        let from = text.find("version_of() {").unwrap();
+        let to = text.find("if [ ! -x \"${ANA:-}\" ]").unwrap();
+        text[from..to].to_string()
+    };
+    assert_eq!(search("hooks/_run.sh"), search("mcp-server.sh"));
 }
 
 /// Caught in a live session: with the project directory missing, `cargo test

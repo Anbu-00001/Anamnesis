@@ -35,9 +35,39 @@ newer() {   # is dotted version $1 strictly newer than $2?
     exit 1
   }'
 }
+# An `ana` that lies in the project may have come with it, in `.venv/bin` or `node_modules/.bin`,
+# and this script runs at the opening of a session without being asked. That one is not started,
+# not even for its version. A session in the home folder has the user's own programs inside it.
+under() {   # is folder $2 the folder $1, or somewhere inside it?
+  local at="$2"
+  case "$at" in /*) ;; *) at="$PWD/$at" ;; esac
+  while [ -n "$at" ]; do
+    [ "$at" -ef "$1" ] && return 0
+    at="${at%/*}"
+  done
+  return 1
+}
+in_project() {   # does the program $1 lie in the project this session is in?
+  local root repo="$PWD"
+  while [ -n "$repo" ] && [ ! -e "$repo/.git" ]; do repo="${repo%/*}"; done
+  for root in "$PWD" "$repo" "${CLAUDE_PROJECT_DIR:-}"; do
+    ! under "$root" "$HOME" && under "$root" "${1%/*}" && return 0
+  done
+  return 1
+}
+on_path=""
+aside=""
+while IFS= read -r cand; do
+  if in_project "$cand"; then
+    aside=" (the one inside the project is not used)"
+  else
+    on_path="$cand"
+    break
+  fi
+done < <(type -aP ana 2>/dev/null)
 ANA=""
 best=""
-for cand in "$HOME/.anamnesis/bin/ana" "$HOME/.anamnesis/bin/ana.exe" "$(command -v ana 2>/dev/null || true)"; do
+for cand in "$HOME/.anamnesis/bin/ana" "$HOME/.anamnesis/bin/ana.exe" "$on_path"; do
   { [ -n "$cand" ] && [ -x "$cand" ]; } || continue
   v="$(version_of "$cand")"
   [ -n "$v" ] || continue
@@ -53,7 +83,7 @@ if [ ! -x "${ANA:-}" ]; then
   if [ "$(cat "$stamp" 2>/dev/null || true)" != "$today" ]; then
     mkdir -p "$(dirname "$stamp")" 2>/dev/null || true
     echo "$today" > "$stamp" 2>/dev/null || true
-    printf '%s\n' '{"systemMessage":"anamnesis: the `ana` engine is not on PATH, so calibration hooks are doing nothing. Install it, or remove the plugin. See: https://github.com/Anbu-00001/Anamnesis#install"}'
+    printf '{"systemMessage":"anamnesis: no `ana` engine was found%s, so calibration hooks are doing nothing. Install it, or remove the plugin. See: https://github.com/Anbu-00001/Anamnesis#install"}\n' "$aside"
   fi
   exit 0
 fi
