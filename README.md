@@ -108,7 +108,7 @@ calls there is no verdict; the report lists the calls graded so far instead.
 
 | | |
 |---|---|
-| `ana add "<claim>" --prob 0.7 --by <date>` | log a prediction; `--interval LO HI` for a number |
+| `ana add "<claim>" --prob 0.7 --by <date>` | log a prediction; `--interval 120..180` for a number |
 | `ana update <id> --prob 0.6` | revise it (shown, never graded) |
 | `ana resolve <id> yes` | record what happened |
 | `ana report` | the calibration report; `--plain`, `--json`, `--html`, `--badge` |

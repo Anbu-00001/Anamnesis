@@ -6,6 +6,7 @@
 //! interval). Every command also speaks `--json`, so an agent, script, or future
 //! UI can drive it without scraping prose.
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -52,8 +53,8 @@ enum Cmd {
         /// BINARY: probability it is true: 0.7, .7 or 70%
         #[arg(short, long, value_parser = prob_arg, allow_negative_numbers = true)]
         prob: Option<f64>,
-        /// NUMERIC: credible interval "LOW..HIGH" (e.g. 120..180)
-        #[arg(long, value_name = "LOW..HIGH")]
+        /// NUMERIC: credible interval "LOW..HIGH" (e.g. 120..180), or the two numbers
+        #[arg(long, value_name = "LOW..HIGH", allow_hyphen_values = true)]
         interval: Option<String>,
         /// NUMERIC: confidence level of the interval (default 0.80)
         #[arg(long, default_value_t = 0.80)]
@@ -101,7 +102,7 @@ enum Cmd {
         #[arg(short, long, value_parser = prob_arg, allow_negative_numbers = true)]
         prob: Option<f64>,
         /// NUMERIC: new interval "LOW..HIGH"
-        #[arg(long, value_name = "LOW..HIGH")]
+        #[arg(long, value_name = "LOW..HIGH", allow_hyphen_values = true)]
         interval: Option<String>,
         /// NUMERIC: confidence level (defaults to the claim's previous level)
         #[arg(long)]
@@ -116,7 +117,7 @@ enum Cmd {
         #[arg(value_enum, ignore_case = true)]
         outcome: Option<OutcomeArg>,
         /// NUMERIC outcome: the value that occurred
-        #[arg(long)]
+        #[arg(long, allow_negative_numbers = true)]
         value: Option<f64>,
         /// A post-mortem: with hindsight, what did you miss?
         #[arg(long)]
@@ -318,8 +319,25 @@ impl From<OutcomeArg> for Outcome {
     }
 }
 
+/// The words typed, with `--interval 120 180` as `--interval 120..180`. More than a third of the
+/// intervals agents typed were two numbers, and each was refused. They are joined here because a
+/// switch that may take two values would take the claim's text for the second. What follows `--`
+/// is the command of `ana run`, and is left as it is.
+fn join_interval(mut words: Vec<OsString>) -> Vec<OsString> {
+    let number = |w: &OsString| w.to_str().is_some_and(|w| w.parse::<f64>().is_ok());
+    let ours = words.iter().take_while(|w| *w != "--");
+    if let Some(at) = ours.clone().position(|w| w == "--interval") {
+        if ours.skip(at + 1).take(2).filter(|w| number(w)).count() == 2 {
+            let high = words.remove(at + 2);
+            words[at + 1].push("..");
+            words[at + 1].push(high);
+        }
+    }
+    words
+}
+
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = Cli::parse_from(join_interval(std::env::args_os().collect()));
     // `ana run` hands back the command's own exit code, so it cannot go through
     // `run`, whose every error becomes exit status 1.
     if let Cmd::Run { id, command } = &cli.cmd {

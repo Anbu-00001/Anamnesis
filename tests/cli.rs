@@ -387,6 +387,68 @@ fn add_resolve_tagged(data: &str, prob: &str, outcome: &str, tags: &str) {
 }
 
 /// Add an 80% interval and resolve it to a value that falls outside — a miss.
+/// `--interval 120 180` was more than a third of the intervals agents typed, and each was refused.
+/// So was every range that begins below zero, and an answer below zero.
+#[test]
+fn an_interval_may_be_two_numbers_and_begin_below_zero() {
+    let dir = std::env::temp_dir().join(format!("ana_two_numbers_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("ledger.json");
+    let data = path.to_str().unwrap();
+    let add = |typed: &[&str]| {
+        let mut args = vec!["add"];
+        args.extend(typed);
+        ana(data, &args)
+    };
+
+    for (typed, range) in [
+        (&["ms", "--interval", "120..180"][..], "[120, 180]"),
+        (&["ms", "--interval", "120", "180"], "[120, 180]"),
+        (&["--interval", "120", "180", "ms"], "[120, 180]"),
+        (&["--interval", "120..180", "ms"], "[120, 180]"),
+        // Six digits can be the id of a claim to update.
+        (&["--interval", "120..180", "204816"], "[120, 180]"),
+        (
+            &["ms", "--interval", "1.5", "2", "--level", "0.9"],
+            "[1.5, 2]",
+        ),
+        (&["ms", "--interval", "-5", "5"], "[-5, 5]"),
+        (&["ms", "--interval", "-5", "-1.5"], "[-5, -1.5]"),
+        (&["ms", "--interval", "-5..5"], "[-5, 5]"),
+        (&["ms", "--interval=-5..5"], "[-5, 5]"),
+    ] {
+        let (o, e, ok) = add(typed);
+        assert!(ok && o.contains(range), "{typed:?}: {o}{e}");
+    }
+    let (o, _, _) = add(&["ms", "--interval", "-9", "5"]);
+    let id = extract_id(&o);
+    let (o, e, ok) = ana(data, &["update", &id, "--interval", "-8", "4"]);
+    assert!(ok && o.contains("[-8, 4]"), "{o}{e}");
+    let (o, e, ok) = ana(data, &["resolve", &id, "--value", "-3"]);
+    assert!(ok && o.contains("resolved value -3"), "{o}{e}");
+
+    // One number is no interval, nor is the second taken from anywhere else.
+    let before = std::fs::read_to_string(data).unwrap();
+    for typed in [
+        &["ms", "--interval", "120"][..],
+        &["--interval", "120", "ms"],
+        &["ms", "--interval", "180", "120"],
+        &["ms", "--interval", "--level", "0.9"],
+        &["ms", "--interval", "1", "2", "3"],
+    ] {
+        let (o, _, ok) = add(typed);
+        assert!(!ok, "{typed:?}: {o}");
+    }
+    assert_eq!(std::fs::read_to_string(data).unwrap(), before);
+
+    // What stands behind `--` is the command of `ana run`, word for word.
+    let (o, _, _) = add(&["t", "--prob", "0.7", "--check", "cargo test"]);
+    let id = extract_id(o.lines().last().unwrap());
+    let (_, e, ok) = ana(data, &["run", &id, "--", "bench", "--interval", "1", "2"]);
+    assert!(!ok && e.contains("`bench --interval 1 2`"), "{e}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn add_miss_interval(data: &str, interval: &str, value: &str) {
     let (o, _, ok) = ana(data, &["add", "canned interval", "--interval", interval]);
     assert!(ok, "interval add failed: {o}");
