@@ -746,6 +746,15 @@ fn the_log_names_the_repository_through_subfolders_cd_and_worktrees() {
     );
     with_cwd("4", &main, "X=1; cd backend/app; cargo test");
     with_cwd("5", &elsewhere, "cargo test");
+    // `..` is the folder above by name, and `~` is the home folder, `s.dir` here.
+    with_cwd("6", &main.join("backend"), "cd .. && cargo test");
+    with_cwd("7", &elsewhere, "cd ~/MainRepo && cargo test");
+    with_cwd("8", &main, "cd ~ && cargo test");
+    // Somewhere, and nothing here says where.
+    fs::create_dir_all(s.dir.join("someone/.git")).unwrap();
+    with_cwd("9", &main, "cd ~someone && cargo test");
+    with_cwd("10", &main, "cd - && cargo test");
+    with_cwd("11", &main, "cd $WORK && cargo test");
 
     let got: Vec<_> = log(&s).iter().map(|r| r["repo"].clone()).collect();
     assert_eq!(
@@ -755,7 +764,13 @@ fn the_log_names_the_repository_through_subfolders_cd_and_worktrees() {
             "mainrepo".into(),
             "mainrepo".into(),
             "mainrepo".into(),
-            serde_json::Value::Null
+            serde_json::Value::Null,
+            "mainrepo".into(),
+            "mainrepo".into(),
+            serde_json::Value::Null,
+            serde_json::Value::Null,
+            serde_json::Value::Null,
+            serde_json::Value::Null,
         ]
     );
     let _ = fs::remove_dir_all(&s.dir);

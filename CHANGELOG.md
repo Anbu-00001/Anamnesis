@@ -64,8 +64,13 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   `tail` does, so that claim could only come out TRUE. `ana add --check` refuses such a script and
   names the command that hides the run, and `ana run` leaves a claim pinned to one open. Scripts
   that pass the status on, by `&&`, `set -e`, `pipefail` or `| grep -q FAILED`, work as before.
+- **The hook settled a claim with another project's tests.** `cd ../other && cargo test`, `cargo
+  test --manifest-path ../other/Cargo.toml` and `pytest /tmp/try/test_x.py` answered a claim on
+  the project the session is in. They now settle nothing.
 - Test runs by `node --import tsx --test`, or with any other switch before `--test`, left no line
-  in the outcome log, and the reminder to pin a run did not see them. Neither did mocha's.
+  in the outcome log, and the reminder to pin a run did not see them. Neither did mocha's. The
+  log's `repo` was empty after `cd ..`, and named the wrong one after `cd ~/other` and `cd $DIR`. The
+  first two are followed now, and the third leaves it empty.
 - The two reports read that outcome. `crossover_report.py` and `audit_report.py` take a run's
   end from `graded`, else from `seen`, and leave out an `ana run` of something that is no known
   test runner, since run bare it leaves no line. The first opens with how many runs the log can

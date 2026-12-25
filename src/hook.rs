@@ -1415,8 +1415,11 @@ pub fn run(event: Event, ledger_path: &std::path::Path) -> Result<(), String> {
                     }
                 }
             }
+            let cwd = input.get("cwd").and_then(Value::as_str);
             match grade {
                 Grade::NotATest => return Ok(()),
+                // Another project's tests answer no claim on this one.
+                Grade::Exit(_) if cwd.is_some_and(|d| !crate::pin::runs_here(cmd, d.as_ref())) => {}
                 Grade::Exit(code) => {
                     match auto_resolve(
                         ledger_path,

@@ -447,6 +447,104 @@ fn a_cd_segment_cannot_hide_an_operator() {
     assert!(graded_command("cdok2", "cd tiny && cargo test -q"));
 }
 
+/// `cd ../other && cargo test` says nothing about the project the session is in, and it used to
+/// settle that project's claims. Neither does a test file from somewhere else.
+#[test]
+fn a_run_of_another_projects_tests_settles_no_claim_here() {
+    let s = setup("elsewhere");
+    let at = |p: &str| s.dir.join(p);
+    let tree = "gitdir: ".to_string() + at("project/.git/worktrees/tree").to_str().unwrap();
+    for dir in [
+        "project/.git",
+        "project/sub",
+        "project/tree",
+        "project/near",
+        "other/.git",
+        "old/project/.git", // the same name, and another project
+        "loose/deep",
+    ] {
+        fs::create_dir_all(at(dir)).unwrap();
+    }
+    for (file, text) in [
+        ("project/tree/.git", tree.as_str()),
+        (
+            "project/near/.git",
+            "gitdir: ../../project/.git/worktrees/near",
+        ),
+        ("project/sub/Cargo.toml", ""),
+        ("project/sub/test_a.py", ""),
+        ("other/Cargo.toml", ""),
+        ("other/test_a.py", ""),
+        ("loose/test_a.py", ""),
+        ("loose/report.xml", ""),
+    ] {
+        fs::write(at(file), text).unwrap();
+    }
+    let open = fs::read_to_string(&s.ledger).unwrap();
+    let settled = |from: &str, cmd: &str| {
+        fs::write(&s.ledger, &open).unwrap();
+        let mut v: serde_json::Value = serde_json::from_str(&fixture("pass_cargo_test")).unwrap();
+        v["cwd"] = at(from).to_str().unwrap().into();
+        v["tool_input"]["command"] = cmd.into();
+        hook(&s, "post-tool", &v.to_string());
+        resolution(&s).is_some()
+    };
+    // `~` is `s.dir` here.
+    for (cmd, here) in [
+        ("cargo test", true),
+        ("cd sub && cargo test", true),
+        ("cd sub && cd .. && cargo test", true),
+        ("cd ../project/sub && cargo test", true),
+        ("cd ~/project && cargo test", true),
+        ("cd tree && cargo test", true), // a worktree of the same repository
+        ("cd near && cargo test", true), // one that git was told to link by a relative path
+        ("cd nowhere && cargo test", true),
+        ("cargo test --manifest-path sub/Cargo.toml", true),
+        ("pytest -q sub/test_a.py::test_x", true),
+        ("pytest --junitxml ../loose/report.xml", true), // where to write, not what to test
+        ("pytest --junitxml=../loose/report.xml", true),
+        ("npx jest /api/", true), // no such folder: a pattern
+        ("cd ../other && cargo test", false),
+        ("cd .. && cargo test", false),
+        ("cd sub/../../other && cargo test", false),
+        ("cd ~/other && cargo test", false),
+        ("cd ~ && cargo test", false),
+        ("cd ../old/project && cargo test", false),
+        ("cd ../loose/deep && cargo test", false),
+        ("cd - && cargo test", false),
+        ("cd ~someone/project && cargo test", false),
+        ("cargo test --manifest-path ../other/Cargo.toml", false),
+        ("cargo test --manifest-path=../other/Cargo.toml", false),
+        ("npm test --prefix ../loose", false),
+        ("gradle test --project-dir ../loose", false),
+        ("npx vitest run --root ../loose", false),
+        ("npx vitest run --dir ../loose", false),
+        ("npx jest --rootDir ../loose", false),
+        ("npm test -- ../other/test_a.py", false),
+        ("go test -C ../other ./...", false),
+        ("go test ../other/...", false),
+        ("npx jest ../other/*.js", false),
+        ("pytest -q ../other/test_a.py::test_x", false),
+        ("pytest ../loose/test_a.py", false),
+    ] {
+        assert_eq!(settled("project", cmd), here, "{cmd}");
+    }
+    // A folder that is no repository has whatever lies in it.
+    fs::create_dir_all(at("plain/project/lib/.git")).unwrap();
+    for (cmd, here) in [
+        ("cd lib && cargo test", true),
+        ("cd .. && cargo test", false),
+        ("cd ~/other && cargo test", false),
+    ] {
+        assert_eq!(
+            settled("plain/project", cmd),
+            here,
+            "in no repository: {cmd}"
+        );
+    }
+    let _ = fs::remove_dir_all(&s.dir);
+}
+
 /// Many packages' test scripts speak TAP and end without a word on how many passed. Each test
 /// says `ok`, and so does one that was skipped or is still to be written.
 #[test]

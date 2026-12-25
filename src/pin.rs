@@ -13,7 +13,7 @@
 //! happened; never a command, a path or any output) so that a week of data can tell "the
 //! agent ignored the instruction" from "nobody ran any tests".
 
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 use chrono::{Duration, Utc};
 use serde_json::{json, Value};
@@ -745,7 +745,7 @@ pub(crate) fn log_outcome(
         "prompt": prompt,
         "project": untrusted::tag(&project_slug(cwd)),
         "repo": cwd
-            .and_then(|d| repo_of(&run_dir(cmd, Path::new(d))))
+            .and_then(|d| repo_of(&run_dir(cmd, Path::new(d))?))
             .as_deref()
             .map(untrusted::tag),
         "model": tail.as_ref().and_then(|(t, _)| model_of(t)),
@@ -798,7 +798,7 @@ pub(crate) fn log_shell_edit(
         .and_then(Value::as_str)
         .unwrap_or("default");
     let cwd = input.get("cwd").and_then(Value::as_str);
-    let dir = cwd.map(|d| run_dir(cmd, Path::new(d)));
+    let dir = cwd.and_then(|d| run_dir(cmd, Path::new(d)));
     // A script whose target could not be read is logged with no class (an empty path).
     let mut classes: Vec<&str> = writes
         .iter()
@@ -889,39 +889,138 @@ pub(crate) fn log_edit(input: &Value, ledger_path: &Path, prompt: Option<u64>) {
 /// A linked worktree counts as its main repository: `project`, the folder a command ran in,
 /// made one codebase look like 23 projects, which is the error a per-repo reading must avoid.
 pub(crate) fn repo_of(dir: &Path) -> Option<String> {
-    let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_lowercase());
+    let root = repo_root(dir)?;
+    root.file_name().map(|n| n.to_string_lossy().to_lowercase())
+}
+
+/// The folder of the repository that `dir` lies in, as [`repo_of`] names it.
+fn repo_root(dir: &Path) -> Option<PathBuf> {
     for d in dir.ancestors() {
         let dot = d.join(".git");
         if dot.is_dir() {
-            return name(d);
+            return Some(d.to_path_buf());
         }
         if dot.is_file() {
             let text = std::fs::read_to_string(&dot).ok()?;
             let gitdir = text.strip_prefix("gitdir:")?.trim();
-            return match gitdir.split_once("/.git/worktrees/") {
-                Some((main, _)) => name(Path::new(main)),
-                None => name(d),
-            };
+            return Some(match gitdir.split_once("/.git/worktrees/") {
+                Some((main, _)) => d.join(main), // git can be told to write it relative to `d`
+                None => d.to_path_buf(),
+            });
         }
     }
     None
 }
 
-/// Where `cmd` really runs: the payload's `cwd`, moved by any `cd` it opens with.
-fn run_dir(cmd: &str, cwd: &Path) -> std::path::PathBuf {
+/// Where `cmd` really runs: the payload's `cwd`, moved by any `cd` it opens with. `None` if one
+/// of those leads somewhere that cannot be known here.
+fn run_dir(cmd: &str, cwd: &Path) -> Option<PathBuf> {
     let mut dir = cwd.to_path_buf();
     for seg in segments(&flat(cmd)) {
         let toks = words(&seg);
         match toks.as_slice() {
             [] => {}
-            ["cd", to] if !to.contains('$') && !to.starts_with('~') => {
-                dir = dir.join(to.trim_matches(['"', '\'']));
-            }
+            ["cd", to] => dir = moved(&dir, to)?,
             all if all.iter().all(|t| assignment(t).is_some()) => {}
             _ => break,
         }
     }
-    dir
+    Some(dir)
+}
+
+/// Where `cd to` leads from `dir`. A shell reckons that by the names alone, and so does this.
+/// `None` for `cd -`, `cd ~name` and a variable, which cannot be known here.
+fn moved(dir: &Path, to: &str) -> Option<PathBuf> {
+    let to = to.trim_matches(['"', '\'']);
+    let (mut at, rest) = match to.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => {
+            (std::env::home_dir()?, rest.trim_start_matches('/'))
+        }
+        None if to != "-" && !to.contains('$') => (dir.to_path_buf(), to),
+        _ => return None,
+    };
+    if let (true, Some((drive, path))) = (cfg!(windows), drive_of(rest)) {
+        at = PathBuf::from(format!("{drive}:/{path}"));
+    } else {
+        at.push(rest);
+    }
+    let mut named = PathBuf::new();
+    for part in at.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                named.pop();
+            }
+            part => named.push(part),
+        }
+    }
+    Some(named)
+}
+
+/// Git Bash writes `C:\Users` as `/c/Users`: the letter, and the path behind it.
+fn drive_of(path: &str) -> Option<(&str, &str)> {
+    let (drive, path) = path.strip_prefix('/')?.split_once('/')?;
+    (drive.len() == 1 && drive.starts_with(|c: char| c.is_ascii_alphabetic()))
+        .then_some((drive, path))
+}
+
+/// Whether the tests that `cmd` runs are those of the project `cwd` lies in, for a command that is
+/// one test run behind any number of `cd`s. `cd ../other && cargo test` says nothing about this
+/// project, nor does `pytest /tmp/try/test_x.py`, and neither may settle a claim on it.
+pub(crate) fn runs_here(cmd: &str, cwd: &Path) -> bool {
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let repo = |p: &Path| repo_root(p).map(|root| real(&root));
+    let root = real(cwd);
+    let ours = repo(&root);
+    let here = |p: &Path| match &ours {
+        Some(_) => repo(&real(p)) == ours,
+        None => real(p).starts_with(&root),
+    };
+    let mut parts = segments(&flat(cmd));
+    parts.retain(|seg| !seg.trim().is_empty());
+    let run = parts.pop().unwrap_or_default();
+    let dir = parts
+        .iter()
+        .try_fold(cwd.to_path_buf(), |dir, seg| match words(seg)[..] {
+            ["cd", to] => moved(&dir, to),
+            _ => Some(dir),
+        });
+    dir.is_some_and(|dir| {
+        here(&dir)
+            && places(&words(&run)).all(|to| {
+                // What is not there is a pattern or a name.
+                moved(&dir, to).is_none_or(|p| !p.exists() || here(&p))
+            })
+    })
+}
+
+/// The words of a test run that may say where its tests are. After a long flag comes that flag's
+/// value, such as the file for a report, unless the flag is one that chooses the project.
+fn places<'a>(run: &'a [&'a str]) -> impl Iterator<Item = &'a str> {
+    const CHOOSES: [&str; 6] = [
+        "--manifest-path",
+        "--prefix",
+        "--project-dir",
+        "--root",
+        "--rootDir",
+        "--dir",
+    ];
+    let mut before = "";
+    run.iter().skip(1).filter_map(move |w| {
+        let (flag, value) = match w.split_once('=') {
+            Some((flag, value)) if flag.starts_with('-') => (flag, value),
+            _ => (before, *w),
+        };
+        before = w;
+        let its_own = flag.starts_with('-') && flag.len() > 2 && !CHOOSES.contains(&flag);
+        // `../other/...` is go's for all below it, and `test_a.py::test_x` pytest's for one test.
+        let value = value.split("::").next()?;
+        let end = value
+            .split('/')
+            .take_while(|c| !c.contains('*') && *c != "...");
+        let length = end.map(|c| c.len() + 1).sum::<usize>().saturating_sub(1);
+        (!its_own).then_some(&value[..length])
+    })
 }
 
 /// What stamps a claim logged from inside Claude Code: which session, repository and client.
@@ -1165,7 +1264,7 @@ pub fn pre_tool(input: &Value, ledger: &Ledger, ledger_path: &Path) -> Option<Va
     let run = Run {
         session,
         project: project_slug(cwd),
-        repo: cwd.and_then(|d| repo_of(&run_dir(cmd, Path::new(d)))),
+        repo: cwd.and_then(|d| repo_of(&run_dir(cmd, Path::new(d))?)),
         model: tail.as_ref().and_then(|(t, _)| model_of(t)),
         subagent: input.get("agent_id").is_some(),
         after_edit: tail.as_ref().and_then(|(t, whole)| {
@@ -1483,6 +1582,18 @@ mod tests {
         std::fs::write(&path, "not json at all\n").unwrap();
         assert_eq!(model_in(&input), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The only test of it that runs everywhere: [`moved`] asks for it on Windows alone.
+    #[test]
+    fn git_bash_names_a_drive_by_the_first_folder() {
+        assert_eq!(drive_of("/c/Users/me"), Some(("c", "Users/me")));
+        assert_eq!(drive_of("/D/"), Some(("D", "")));
+        for path in [
+            "/home/me", "/c", "c/Users", "/1/me", "//c/me", "../c/me", "",
+        ] {
+            assert_eq!(drive_of(path), None, "{path}");
+        }
     }
 
     #[test]

@@ -138,6 +138,8 @@ What is graded, and what is deliberately not:
   says it could not grade it and that resolving it is then on your word. The cost is that
   a command with a quoted argument, `pytest -k "not slow"`, is not graded by the hook;
   `ana run`, below, takes quotes.
+- **This project's tests only.** `cd ../other && cargo test`, `cargo test --manifest-path
+  ../other/Cargo.toml` and `pytest /tmp/try/test_x.py` settle nothing here.
 - **A failure needs evidence of a failed suite**, not just a failure code. A bad status with a
   closing line that counts a failed test (`1 failed`, `FAILED (failures=1)`, `# fail 2`) is
   enough. Without one, cargo needs exit 101 and output that says the code did not compile (it
