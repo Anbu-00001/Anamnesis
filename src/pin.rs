@@ -150,11 +150,33 @@ pub(crate) fn other_runner(t: &[&str]) -> Option<&'static str> {
             Some("node")
         }
         ["ctest", ..] => Some("c"),
-        ["make", target, ..] | ["just", target, ..] if TEST_TARGETS.contains(target) => {
-            Some("make")
+        ["make" | "just", ..] => {
+            const TAKES: [&str; 8] = [
+                "-C",
+                "-f",
+                "-I",
+                "-o",
+                "-W",
+                "--directory",
+                "--file",
+                "--makefile",
+            ];
+            asks_for(t, &TAKES, |w| TEST_TARGETS.contains(&w)).then_some("make")
         }
+        // A task by its path, or of one variant: `:app:testDebugUnitTest`.
+        ["gradle" | "./gradlew" | "gradlew", ..] => asks_for(t, &["-x", "--exclude-task"], |w| {
+            let task = w.rsplit(':').next().unwrap_or(w);
+            task.starts_with("test") && task != "testClasses"
+        })
+        .then_some("jvm"),
         _ => None,
     }
+}
+
+/// Whether a build tool is told to run a target that `tests`, leaving out the value of a switch
+/// that `takes` one.
+fn asks_for(t: &[&str], takes: &[&str], tests: impl Fn(&str) -> bool) -> bool {
+    t.windows(2).any(|w| !takes.contains(&w[0]) && tests(w[1]))
 }
 
 /// Whether node is told to run tests: `--test` among the switches before the first file. Behind a
@@ -1441,6 +1463,39 @@ mod tests {
             found("make && go test ./...").unwrap(),
             ("go", "go test ./...".into())
         );
+    }
+
+    #[test]
+    fn a_test_target_is_found_among_the_words_of_a_build_tool() {
+        for (cmd, runner) in [
+            ("make test", Some("make")),
+            ("make -s test", Some("make")),
+            ("make -C unit -j 4 V=1 check", Some("make")),
+            ("make lint tests", Some("make")),
+            ("just ci", Some("make")),
+            ("./gradlew :app:test", Some("jvm")),
+            ("android/gradlew :app:test", Some("jvm")),
+            (
+                "nice ./gradlew -q :core:testDebugUnitTest --continue",
+                Some("jvm"),
+            ),
+            // A folder, a file or a task left out is no target,
+            ("make -C tests all", None),
+            ("make --directory tests all", None),
+            ("make -f ci all", None),
+            ("make --file ci all", None),
+            ("make --makefile ci all", None),
+            ("make -I tests -o test -W check all", None),
+            ("./gradlew assemble -x :app:test", None),
+            ("./gradlew assemble --exclude-task :app:test", None),
+            // and these run no test.
+            ("make testing", None),
+            ("make -sn test", None),
+            ("./gradlew :app:testClasses", None),
+            ("./gradlew -m :app:test", None),
+        ] {
+            assert_eq!(found(cmd).map(|(r, _)| r), runner, "{cmd}");
+        }
     }
 
     #[test]

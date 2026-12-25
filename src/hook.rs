@@ -707,7 +707,7 @@ fn counts_before<'a>(text: &'a str, word: &'a str) -> impl Iterator<Item = u64> 
 }
 
 /// Flags that make a test command not run any test, by exact match or by prefix.
-const NON_RUNNING_EXACT: [&str; 3] = ["--co", "-h", "-V"];
+const NON_RUNNING_EXACT: [&str; 2] = ["--co", "-h"];
 const NON_RUNNING_PREFIX: [&str; 15] = [
     "--no-run",
     "--collect-only",
@@ -809,7 +809,8 @@ fn is_plain_cd(segment: &str) -> bool {
 /// Whether any word is a flag that makes the command not run a test (`--no-run`, `--help`).
 ///
 /// The short ones mean something else to another runner: `-n` is how many processes pytest-xdist
-/// starts, and to dart the name of a test. So those go by the runner, from its own `--help`.
+/// starts, and to dart the name of a test; `-V` is a version to pytest and more words to ctest. So
+/// those go by the runner, from its own `--help`.
 pub(crate) fn has_non_running_flag(t: &[&str]) -> bool {
     let has = |flags: &[&str]| t.iter().any(|w| flags.contains(w));
     t.iter().any(|w| {
@@ -820,32 +821,38 @@ pub(crate) fn has_non_running_flag(t: &[&str]) -> bool {
             .iter()
             .take_while(|w| **w != "-args")
             .any(|w| matches!(*w, "-c" | "-n")),
-        ["make", ..] => has(&[
-            "-n",
-            "--just-print",
-            "--recon",
-            "-q",
-            "--question",
-            "-t",
-            "--touch",
-        ]),
+        ["make", ..] => t.iter().any(|w| {
+            // A letter that takes a value ends a cluster: `-sn` is a dry run, `-Cnt` a folder.
+            let ends = ['-', 'C', 'f', 'I', 'o', 'O', 'W', 'E'];
+            let cluster = w.strip_prefix('-').and_then(|w| w.split(ends).next());
+            cluster.is_some_and(|w| w.contains(['n', 'q', 't', 'v']))
+                || matches!(*w, "--just-print" | "--recon" | "--question" | "--touch")
+        }),
+        ["just", ..] => has(&["-n", "-V"]),
         ["ctest", ..] => {
             has(&["-N", "--print-labels"]) || t.iter().any(|w| w.starts_with("--show-only"))
         }
-        ["vitest", "list", ..] | [_, "vitest", "list", ..] | [_, "exec", "vitest", "list", ..] => {
-            true
+        ["pytest" | "py.test", ..]
+        | ["python" | "python3", "-m", "pytest", ..]
+        | ["mocha", ..]
+        | [_, "mocha", ..] => has(&["-V"]),
+        ["vitest", rest @ ..] | [_, "vitest", rest @ ..] | [_, "exec", "vitest", rest @ ..] => {
+            rest.first() == Some(&"list") || has(&["-v"])
         }
-        ["gradle" | "./gradlew" | "gradlew", rest @ ..] => gradle_tests(rest) == (true, true),
+        ["gradle" | "./gradlew" | "gradlew", rest @ ..] => {
+            gradle_tests(rest) == (true, true) || has(&["-m", "-v"])
+        }
         // maven.apache.org/surefire/maven-surefire-plugin/examples/skipping-tests.html, and to
         // Maven a property without a value is true (MavenCli.java).
         ["mvn" | "mvnw" | "./mvnw", ..] => {
-            has(&["test"])
-                && t.iter().any(|w| {
-                    let on = w
-                        .strip_prefix("-DskipTests")
-                        .or(w.strip_prefix("-Dmaven.test.skip"));
-                    matches!(on, Some("" | "=true"))
-                })
+            has(&["-v"])
+                || has(&["test"])
+                    && t.iter().any(|w| {
+                        let on = w
+                            .strip_prefix("-DskipTests")
+                            .or(w.strip_prefix("-Dmaven.test.skip"));
+                        matches!(on, Some("" | "=true"))
+                    })
         }
         _ => false,
     }

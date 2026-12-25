@@ -14,7 +14,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   (now `v: 3`) also carry `seen`, which is `pass`, `fail` or `unknown` by the line the runner
   prints when it is done, and `seen_by`, what that rests on. It is read the same way for a bare
   run, a piped one and one through `ana run`, and it never settles a claim. The formats are
-  checked against 347 captured runs of cargo, pytest, unittest, node, npm, vitest, jest, mocha,
+  checked against 357 captured runs of cargo, pytest, unittest, node, npm, vitest, jest, mocha,
   go, make, ctest, dart, flutter and gradle (`src/seen.rs`, `tests/runner_output.rs`).
   Against 120 recorded runs set aside for the check, none of its 88 answers was wrong. The rest
   it calls `unknown`, and in piped bare runs those are mostly failures looked at in detail, so a
@@ -62,9 +62,13 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   test. The claim now stays open, also when other tests passed beside it, and the same goes for a
   loop of runs in a pinned script. A runner's own 0 is still its word: what one of its tests printed
   does not outweigh it.
-- **Commands that only list or build tests settle nothing**: `go test -c`, `make -n test`, `ctest
-  -N`, `vitest list`, `pytest --setup-plan`, `mvn test -DskipTests`. `pytest --setup-show` does
-  run them, and is graded again. The hook no longer takes `gradle build -x test` for a test run.
+- **Commands that only list or build tests settle nothing**: `go test -c`, `make -n test` and
+  `make -sn test`, `ctest -N`, `gradle -m test`, `vitest list`, `pytest --setup-plan`, `mvn test
+  -DskipTests`. `pytest --setup-show`, `ctest -V` and `mvn -V test` do run them, and are graded
+  again. The hook no longer takes `gradle build -x test` for a test run.
+- **A test run was not seen behind a build tool's switches.** `make -s test`, `make -C unit test`
+  and `./gradlew :app:test` left no line in the outcome log, got no reminder to pin them, and were
+  graded TRUE by `ana run` when they had tested nothing. The hook still does not grade them.
 - **A run stopped from outside was graded FALSE.** After Ctrl-C, a time limit, or a kill for want
   of memory the claim now stays open, unless a test had failed by then. That is exit 129, 130, 137
   and 143, 124 for a test run, and what cargo, make and pytest say of it under a status of their

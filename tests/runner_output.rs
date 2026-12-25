@@ -69,7 +69,7 @@ fn outcome(cmd: &str, out: &str) -> &'static str {
 #[test]
 fn every_captured_run_is_read_as_recorded() {
     let runs = captured();
-    assert!(runs.len() >= 347, "only {} runs were read", runs.len());
+    assert!(runs.len() >= 357, "only {} runs were read", runs.len());
     for r in &runs {
         assert_eq!(read(&r.cmd, &r.out), r.seen, "{}: `{}`", r.name, r.cmd);
     }
@@ -127,8 +127,9 @@ const HEAD_HIDES: [&str; 4] = [
 /// Two runs behind one command, of which the first failed and was let off. `| tail -N` can leave the
 /// second's line alone, and nothing in it says that there was another. Not one of the recorded
 /// commands cut a loop of runs short.
-const TAIL_HIDES: [&str; 3] = [
+const TAIL_HIDES: [&str; 4] = [
     "loop-of-runs-fail",
+    "make-s-fail",
     "make-test-two-runs-fail",
     "npm-test-two-runs-fail",
 ];
@@ -222,7 +223,7 @@ const VIEWS: [View; 13] = [
 
 /// Runs in which nothing was tested, or not to the end, and whose totals look like those of a
 /// small run once a filter has taken away the line that says so.
-const LOOKS_LIKE_A_RUN: [&str; 26] = [
+const LOOKS_LIKE_A_RUN: [&str; 27] = [
     // node counts a file without tests as one that passed, and names the file above.
     "node-file-without-tests",
     "node-name-pattern-matches-nothing",
@@ -230,6 +231,7 @@ const LOOKS_LIKE_A_RUN: [&str; 26] = [
     "npm-test-name-zzz-fail",
     // `BUILD SUCCESSFUL` without `> Task :test NO-SOURCE`, and the like.
     "gradle-dry-run",
+    "gradle-m-dry-run",
     "gradle-no-test-sources",
     "gradle-tests-zzz",
     "ctest-no-tests-error",
@@ -773,7 +775,7 @@ fn a_run_that_tested_nothing_is_left_open_behind_make_too() {
         "unittest-discover-nothere",
         "vitest-passWithNoTests",
     ];
-    let make = ["make", "test"].map(String::from);
+    let make = |words: &str| split_command(&format!("make {words}")).unwrap();
     let mut seen = 0;
     for r in captured() {
         if r.seen.by == "empty" || SENTENCES.contains(&r.name.as_str()) {
@@ -784,7 +786,10 @@ fn a_run_that_tested_nothing_is_left_open_behind_make_too() {
                 code = 2;
                 facts.observe_line(&format!("make: *** [Makefile:2: test] Error {}", r.code));
             }
-            assert_eq!(grade(&make, code, &facts), "none", "{}", r.name);
+            for words in ["test", "-s test", "-C unit -j 4 CI=1 test", "lint test"] {
+                let got = grade(&make(words), code, &facts);
+                assert_eq!(got, "none", "{}, make {words}", r.name);
+            }
             seen += 1;
         }
     }
@@ -1005,10 +1010,19 @@ fn a_command_that_only_lists_or_builds_tests_is_left_open() {
                 "make --question test",
                 "make -t test",
                 "make --touch test",
+                "make -sn test",
+                "make -kqj4 test",
+                "make -v test",
             ],
         ),
+        // What follows a letter that takes a value is that value.
         (
-            "ctest -R sums",
+            "make --quiet -Otarget -Cunit -fnotes.mk -Iinclude -onotes.o -Wnotes.c -Ex=n test",
+            &[],
+        ),
+        ("just test", &["just -n test", "just -V"]),
+        (
+            "ctest -V -R sums",
             &[
                 "ctest -N",
                 "ctest --show-only",
@@ -1017,9 +1031,16 @@ fn a_command_that_only_lists_or_builds_tests_is_left_open() {
             ],
         ),
         ("npx jest", &["npx jest --listTests", "jest --showConfig"]),
+        ("npx mocha", &["npx mocha -V", "mocha -V"]),
         (
             "npx vitest run",
-            &["npx vitest list", "vitest list", "pnpm exec vitest list"],
+            &[
+                "npx vitest list",
+                "vitest list",
+                "pnpm exec vitest list",
+                "npx vitest -v",
+                "vitest -v",
+            ],
         ),
         (
             "pytest --setup-show",
@@ -1029,19 +1050,24 @@ fn a_command_that_only_lists_or_builds_tests_is_left_open() {
                 "pytest --setup-only",
                 "pytest --setup-plan",
                 "pytest --cache-show",
+                "pytest -V",
+                "python3 -m pytest -V",
             ],
         ),
         (
-            "mvn test -DskipTests=false",
+            "mvn -V test -DskipTests=false",
             &[
+                "mvn -v test",
                 "mvn test -DskipTests",
                 "mvn test -DskipTests=true",
                 "./mvnw -Dmaven.test.skip=true test",
             ],
         ),
         (
-            "gradle test -x lint",
+            "gradle -V test -x lint",
             &[
+                "gradle -m test",
+                "./gradlew -v test",
                 "gradle test -x test",
                 "./gradlew test -xtest",
                 "gradle test --exclude-task test",
