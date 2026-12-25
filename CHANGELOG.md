@@ -92,7 +92,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   and `ana run` can match.
 - **The hook settled a claim with another project's tests.** `cd ../other && cargo test`, `cargo
   test --manifest-path ../other/Cargo.toml` and `pytest /tmp/try/test_x.py` answered a claim on
-  the project the session is in. They now settle nothing.
+  the project the session is in. They now settle nothing, and neither does `pytest --pyargs`, which
+  names modules that can lie anywhere.
 - **A run moved to the background was graded by what it had printed so far.** Claude Code does
   that when a command outlasts its time limit, or a message arrives for the agent, and the call
   returns as a success. Such a run is logged as `background`, as one sent there by hand was, and

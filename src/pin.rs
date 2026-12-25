@@ -1016,15 +1016,18 @@ pub(crate) fn runs_here(cmd: &str, cwd: &Path) -> bool {
     let mut parts = segments(&flat(cmd));
     parts.retain(|seg| !seg.trim().is_empty());
     let run = parts.pop().unwrap_or_default();
+    let run = words(&run);
     let dir = parts
         .iter()
         .try_fold(cwd.to_path_buf(), |dir, seg| match words(seg)[..] {
             ["cd", to] => moved(&dir, to),
             _ => Some(dir),
         });
-    dir.is_some_and(|dir| {
+    // With this pytest takes modules, and they are wherever Python finds them.
+    let by_name = run.contains(&"--pyargs");
+    dir.filter(|_| !by_name).is_some_and(|dir| {
         here(&dir)
-            && places(&words(&run)).all(|to| {
+            && places(&run).all(|to| {
                 // What is not there is a pattern or a name.
                 moved(&dir, to).is_none_or(|p| !p.exists() || here(&p))
             })

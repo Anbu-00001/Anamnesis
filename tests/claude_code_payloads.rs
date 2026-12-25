@@ -735,6 +735,10 @@ fn a_run_of_another_projects_tests_settles_no_claim_here() {
         ("npx jest --ci ../other/test_a.py", false),
         ("npx jest --config ../loose/deep", false),
         ("cargo test --config=../loose/report.xml", false),
+        // A module by its name is wherever Python finds it.
+        ("PYTHONPATH=../other pytest sub/test_a.py", true),
+        ("PYTHONPATH=../other pytest --pyargs test_a", false),
+        ("python3 -m pytest -q --pyargs numpy", false),
     ] {
         assert_eq!(settled("project", cmd), here, "{cmd}");
     }
