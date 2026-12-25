@@ -163,12 +163,16 @@ pub(crate) fn other_runner(t: &[&str]) -> Option<&'static str> {
             ];
             asks_for(t, &TAKES, |w| TEST_TARGETS.contains(&w)).then_some("make")
         }
-        // A task by its path, or of one variant: `:app:testDebugUnitTest`.
-        ["gradle" | "./gradlew" | "gradlew", ..] => asks_for(t, &["-x", "--exclude-task"], |w| {
-            let task = w.rsplit(':').next().unwrap_or(w);
-            task.starts_with("test") && task != "testClasses"
-        })
-        .then_some("jvm"),
+        // A task by its path, or of one variant: `:app:testDebugUnitTest`. `check` is them all,
+        // and with `-x test` everything but the tests.
+        ["gradle" | "./gradlew" | "gradlew", rest @ ..] => {
+            let left_out = crate::hook::gradle_tests(rest).1;
+            asks_for(t, &["-x", "--exclude-task"], |w| {
+                let task = w.rsplit(':').next().unwrap_or(w);
+                task.starts_with("test") && task != "testClasses" || task == "check" && !left_out
+            })
+            .then_some("jvm")
+        }
         _ => None,
     }
 }
@@ -1485,6 +1489,8 @@ mod tests {
                 "nice ./gradlew -q :core:testDebugUnitTest --continue",
                 Some("jvm"),
             ),
+            ("./gradlew check", Some("jvm")),
+            ("./gradlew :app:check --continue", Some("jvm")),
             // A folder, a file or a task left out is no target,
             ("make -C tests all", None),
             ("make --directory tests all", None),
@@ -1499,6 +1505,9 @@ mod tests {
             ("make -sn test", None),
             ("./gradlew :app:testClasses", None),
             ("./gradlew -m :app:test", None),
+            ("./gradlew check -x test", None),
+            ("./gradlew check --exclude-task=test", None),
+            ("./gradlew assemble -x check", None),
         ] {
             assert_eq!(found(cmd).map(|(r, _)| r), runner, "{cmd}");
         }

@@ -1059,7 +1059,7 @@ fn the_hook_grades_a_captured_run_as_it_ended_or_leaves_it_open() {
     let _ = fs::remove_dir_all(&s.dir);
     wrong.sort();
     assert_eq!(wrong, GRADED_WRONG);
-    assert_eq!(graded, [23, 66], "passes and failures graded");
+    assert_eq!(graded, [24, 68], "passes and failures graded");
 }
 
 /// nextest exits 100 on a failed run and prints a summary, not `test result: FAILED`, so

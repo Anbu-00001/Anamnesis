@@ -860,7 +860,7 @@ pub(crate) fn has_non_running_flag(t: &[&str]) -> bool {
 
 /// Whether gradle is asked for its `test` task, and whether it is told to leave that task out:
 /// `gradle build -x test` is everything but the tests.
-fn gradle_tests(args: &[&str]) -> (bool, bool) {
+pub(crate) fn gradle_tests(args: &[&str]) -> (bool, bool) {
     let (mut asked, mut left_out) = (false, false);
     let mut args = args.iter();
     while let Some(w) = args.next() {
@@ -1794,7 +1794,11 @@ mod tests {
             "PYTEST_ADDOPTS=--co pytest",
             "GOFLAGS=-run=^$ go test ./...",
             "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=true cargo test",
+            // Runs the reminder knows and the grader does not.
             "cargo nextest run",
+            "make test",
+            "./gradlew check",
+            "./gradlew :app:test",
         ] {
             assert!(test_run(cmd).is_none(), "must not be graded: {cmd}");
         }

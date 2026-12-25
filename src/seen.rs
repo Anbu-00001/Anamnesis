@@ -462,8 +462,9 @@ impl Reader {
     }
 
     /// `BUILD SUCCESSFUL in 3s` or `BUILD FAILED in 1m 2s`, after a line for each task. A test
-    /// task without tests is `NO-SOURCE`, a filter that matches none fails the build, and a dry
-    /// run lists every task as `:test SKIPPED` and succeeds.
+    /// task without tests is `NO-SOURCE`, a filter that matches none fails the build, and so does
+    /// the name of a task or a project that is not there, before any task runs. A dry run lists
+    /// every task as `:test SKIPPED` and succeeds.
     fn gradle(&mut self, l: &str) -> bool {
         if let Some((task, how)) = l
             .strip_prefix("> Task :")
@@ -478,11 +479,15 @@ impl Reader {
             }
             return true;
         }
-        if l.starts_with("> No tests found for given includes") {
+        let no_such_task = l.starts_with("Cannot locate tasks that match '")
+            || l.starts_with("Task '")
+                && (l.contains("' not found in ") || l.contains("' is ambiguous in "));
+        if l.starts_with("> No tests found for given includes") || no_such_task && !self.task_ran {
             (self.task_ran, self.task_empty) = (false, true);
             return true;
         }
-        let m = if self.task_empty && !self.task_ran && l.starts_with("BUILD ") {
+        let empty = self.task_empty && !self.task_ran && !self.counted;
+        let m = if empty && l.starts_with("BUILD ") {
             Mark::Empty
         } else if l.starts_with("BUILD SUCCESSFUL in ") {
             Mark::Pass

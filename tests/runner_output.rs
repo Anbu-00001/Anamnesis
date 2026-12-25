@@ -69,7 +69,7 @@ fn outcome(cmd: &str, out: &str) -> &'static str {
 #[test]
 fn every_captured_run_is_read_as_recorded() {
     let runs = captured();
-    assert!(runs.len() >= 357, "only {} runs were read", runs.len());
+    assert!(runs.len() >= 368, "only {} runs were read", runs.len());
     for r in &runs {
         assert_eq!(read(&r.cmd, &r.out), r.seen, "{}: `{}`", r.name, r.cmd);
     }
@@ -223,16 +223,22 @@ const VIEWS: [View; 13] = [
 
 /// Runs in which nothing was tested, or not to the end, and whose totals look like those of a
 /// small run once a filter has taken away the line that says so.
-const LOOKS_LIKE_A_RUN: [&str; 27] = [
+const LOOKS_LIKE_A_RUN: [&str; 33] = [
     // node counts a file without tests as one that passed, and names the file above.
     "node-file-without-tests",
     "node-name-pattern-matches-nothing",
     "npm-test-name-zzz-pass",
     "npm-test-name-zzz-fail",
     // `BUILD SUCCESSFUL` without `> Task :test NO-SOURCE`, and the like.
+    "gradle-check-no-tests",
     "gradle-dry-run",
     "gradle-m-dry-run",
     "gradle-no-test-sources",
+    "gradle-project-not-there",
+    "gradle-task-in-project-not-there",
+    "gradle-task-name-too-short",
+    "gradle-task-not-there",
+    "gradle-task-path-too-short",
     "gradle-tests-zzz",
     "ctest-no-tests-error",
     // `error: test failed` without `(signal: 9, SIGKILL: kill)`, `1 passed` without
@@ -860,6 +866,7 @@ fn a_failed_test_that_was_let_off_is_no_pass() {
         ("mvn test", "none"),
         ("./mvnw test", "none"),
         ("./gradlew test", "none"),
+        ("./gradlew check", "none"),
         ("bash -c 'for t in a b; do pytest $t; done'", "none"),
         ("bash -c 't() { pytest $1; }; t a; t b'", "none"),
         // What one of their tests printed is not theirs.
@@ -958,6 +965,16 @@ fn a_name_that_is_not_there_excuses_nothing_else() {
         ("# pass 3\n# fail 1\nCould not find 'handles'", "fail"),
     ] {
         assert_eq!(grade(&run, 1, &RunFacts::of(says)), graded, "{says}");
+    }
+    // And for a task of gradle's. A compiler fails the build too, with words of its own.
+    let run = split_command("./gradlew :app:test").unwrap();
+    for (says, graded) in [
+        ("Task 'tset' not found in root project 'toy'.", "none"),
+        ("Task 'lint' was left out", "fail"),
+        ("error: 'Sum' not found in 'Toy'", "fail"),
+    ] {
+        let out = format!("{says}\n\nBUILD FAILED in 4s");
+        assert_eq!(grade(&run, 1, &RunFacts::of(&out)), graded, "{says}");
     }
     // `cargo test | tail` over a pass can end with the doc tests, of which there are none. A test
     // binary that knew no such argument leaves nothing of the kind.
@@ -1076,6 +1093,7 @@ fn a_command_that_only_lists_or_builds_tests_is_left_open() {
         ),
         // A build that leaves the tests out is no test run, and says as much as any build.
         ("gradle build -x test", &[]),
+        ("gradle check -x test", &[]),
         ("mvn package -DskipTests", &[]),
     ] {
         assert_eq!(exits_well(runs), "pass", "{runs}");
