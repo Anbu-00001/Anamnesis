@@ -123,7 +123,9 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   nothing the model sees changes (MEASUREMENT.md, addendum 5, note of 2026-11-27).
 - CI had not run the test suite on Windows since before 0.4.0: the step printed nothing and counted
   as a success. It runs there now, with a floor of its own on the number of tests, and a red suite
-  shows what cargo said on every system.
+  shows what cargo said on every system. Its first run found one fault: git had put Windows line
+  ends into every text file but the shell scripts, and a test did not find its example. A checkout
+  now has Unix line ends everywhere (`.gitattributes`).
 
 ### Changed
 

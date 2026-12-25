@@ -611,3 +611,25 @@ fn the_data_format_example_loads() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Git on Windows can put a carriage return before every line end of a checkout. The test above did
+/// not find its example in such a file, and bash cannot run such a script. `.gitattributes` keeps
+/// git from it.
+#[test]
+fn a_checkout_has_unix_line_ends_on_every_system() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut folders: Vec<_> = ["docs", "plugin", "scripts"].map(|f| root.join(f)).into();
+    let mut read = 0;
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if let Ok(text) = std::fs::read_to_string(&path) {
+                assert!(!text.contains('\r'), "{}", path.display());
+                read += 1;
+            }
+        }
+    }
+    assert!(read >= 30, "only {read} text files were read");
+}
