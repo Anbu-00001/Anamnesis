@@ -1944,9 +1944,9 @@ pub fn render_data(d: &ReportData) -> String {
                 for g in &d.so_far {
                     let _ = writeln!(
                         out,
-                        "    [{}]  said {:>3.0}%  →  {:<16} Brier {:.3}{}",
+                        "    [{}]  said {:>4}  →  {:<16} Brier {:.3}{}",
                         g.id,
-                        g.prob * 100.0,
+                        chance(g.prob),
                         if g.came_true {
                             "came true"
                         } else {
@@ -2531,6 +2531,22 @@ pub fn render_data(d: &ReportData) -> String {
 // prose is built once in `plain_summary`, so the text view (`render_plain`) and
 // the offline HTML card (`render_html`) can never drift apart — the same
 // compute-once-render-many discipline as the rest of this file.
+
+/// One probability that somebody gave, in percent. Whole, unless that would claim more than was said:
+/// 0.996 is `99.6%` and not `100%`, which is another forecast altogether.
+pub fn chance(p: f64) -> String {
+    let percent = p * 100.0;
+    let certain = |x: f64| x == 0.0 || x == 100.0;
+    // As many places as it takes until rounding does not make a certainty of it.
+    let places = (0..9).find(|places| {
+        let shown = format!("{percent:.places$}");
+        !certain(shown.parse::<f64>().unwrap_or(percent))
+    });
+    match places {
+        Some(places) => format!("{percent:.places$}%"),
+        None => format!("{percent}%"),
+    }
+}
 
 /// Whole-percent string: `0.833 → "83%"`.
 fn pct(x: f64) -> String {
@@ -3232,9 +3248,9 @@ pub fn render_plain(
             .iter()
             .map(|g| {
                 format!(
-                    "[{}] {:.0}%, {}",
+                    "[{}] {}, {}",
                     g.id,
-                    g.prob * 100.0,
+                    chance(g.prob),
                     if g.came_true { "came true" } else { "didn't" }
                 )
             })

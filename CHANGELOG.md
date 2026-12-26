@@ -11,8 +11,9 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   logs the prediction, runs the command, and grades the prediction from the command's exit status.
   It took two commands before, with four tags to write and an id to carry from one to the other. The
   tags come by themselves now. A run that gives no answer leaves the claim open for the same line
-  typed again; a program that cannot be started leaves none. In a shell of Claude Code the claim goes
-  to the agent's ledger, where the hooks look, unless `--data` or `ANAMNESIS_DATA` names another.
+  typed again on the same day; a program that cannot be started leaves none. In a shell of Claude Code
+  the claim goes to the agent's ledger, where the hooks look, unless `--data` or `ANAMNESIS_DATA` names
+  another.
 
 - **You are told of a check that has never failed.** A check that cannot fail looks like one that
   never had to, and a score rests on both alike. Where a pinned check has passed ten times or more
@@ -258,6 +259,13 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **The MCP `amend` gave a stored statement back as it stood.** Correcting only the tags of an
   imported claim put its whole text before the agent, 500 KB of it in the test, line breaks, markup
   and all. It is one bounded line now, as from `list`.
+- **The line to settle a claim could not always be pasted.** A `<` in the pinned command was shown as
+  a look-alike and a long command was cut, so `ana run` refused the very line that `ana show` gave.
+  It gives the command as it was pinned now, and a message that cannot says where it stands.
+- **`ana run` ended with 1 where a program could not be started or was killed**, which reads as a
+  failed test. It ends with 127, 126, or 128 and the signal's number, as a shell and `env` do.
+- **A chance of 0.996 was shown as 100%**, which nobody had said. It is shown as 99.6%, here and in
+  what `decide` asks for.
 - **The release workflow ran a third party's action beside the token that signs the binaries**, and
   named it by a tag, which can be moved to other code. Every action is now named by its commit, in
   CI too, and the build attestation is made in a job of its own, where only GitHub's actions run.

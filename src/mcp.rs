@@ -21,8 +21,9 @@ use crate::model::{
     compose_reasoning, gen_id, normalize_tags, Claim, ClaimKind, Forecast, NumericForecast,
     Outcome, Resolution,
 };
+use crate::report::{self, chance};
 use crate::scoring::{self, NumericSample};
-use crate::{report, store, untrusted};
+use crate::{store, untrusted};
 
 /// How many claims `list` returns when not told, and the most it will.
 ///
@@ -519,16 +520,16 @@ fn tool_resolve(args: &Value, ledger: &Path) -> ToolResult {
             let final_brier = final_prob.map(|fp| (fp - truth_f).powi(2));
             let revised = match (revisions > 1, final_prob, final_brier) {
                 (true, Some(fp), Some(fb)) => format!(
-                    " Graded on your FIRST forecast; you later revised to {:.0}% ({fb:.3} — shown, not graded).",
-                    fp * 100.0
+                    " Graded on your FIRST forecast; you later revised to {} ({fb:.3} — shown, not graded).",
+                    chance(fp)
                 ),
                 _ => String::new(),
             };
             Ok((
                 format!(
-                    "[{cid}] resolved {} — you said {:.0}% → Brier {brier:.3}.{revised}",
+                    "[{cid}] resolved {} — you said {} → Brier {brier:.3}.{revised}",
                     if happened { "TRUE" } else { "FALSE" },
-                    prob * 100.0
+                    chance(prob)
                 ),
                 Some(json!({
                     "id": cid,
@@ -626,7 +627,7 @@ fn tool_update(args: &Value, ledger: &Path) -> ToolResult {
                     interval: None,
                     because: because.map(str::to_string),
                 },
-                format!("{:.0}% → {:.0}%", old * 100.0, p * 100.0),
+                format!("{} → {}", chance(old), chance(p)),
                 json!({ "old_prob": old, "prob": p }),
             )
         }
@@ -648,12 +649,7 @@ fn tool_update(args: &Value, ledger: &Path) -> ToolResult {
                     interval: Some(interval),
                     because: because.map(str::to_string),
                 },
-                format!(
-                    "[{}, {}] @ {:.0}%",
-                    interval.low,
-                    interval.high,
-                    level * 100.0
-                ),
+                format!("[{}, {}] @ {}", interval.low, interval.high, chance(level)),
                 json!(interval),
             )
         }
@@ -824,17 +820,17 @@ fn tool_recalibrate(args: &Value, ledger: &Path) -> ToolResult {
 
     let text = if applied {
         format!(
-            "{:.0}% → {:.0}%   (corrected from {n} resolved calls; e-value {:.1}, slope b={:.2})",
-            p * 100.0,
-            corrected * 100.0,
+            "{} → {}   (corrected from {n} resolved calls; e-value {:.1}, slope b={:.2})",
+            chance(p),
+            chance(corrected),
             e.unwrap_or(0.0),
             recal.as_ref().map(|r| r.b).unwrap_or(1.0)
         )
     } else {
         format!(
-            "{:.0}% → {:.0}%   (unchanged — not enough evidence to correct yet: n={n}, e-value {:.1})",
-            p * 100.0,
-            corrected * 100.0,
+            "{} → {}   (unchanged — not enough evidence to correct yet: n={n}, e-value {:.1})",
+            chance(p),
+            chance(corrected),
             e.unwrap_or(1.0)
         )
     };
@@ -888,9 +884,9 @@ fn tool_decide(args: &Value, ledger: &Path) -> ToolResult {
     };
     let corr = if earned {
         format!(
-            " (corrected {:.0}%→{:.0}% from {n} resolved calls)",
-            p * 100.0,
-            d.adjusted_p * 100.0
+            " (corrected {}→{} from {n} resolved calls)",
+            chance(p),
+            chance(d.adjusted_p)
         )
     } else {
         String::new()
@@ -903,9 +899,9 @@ fn tool_decide(args: &Value, ledger: &Path) -> ToolResult {
         String::new()
     };
     let text = format!(
-        "{verb} — {gloss}. Need ≥{:.0}% at stake {stake:.1}; you have {:.0}%{corr}.{note}",
-        d.proceed_threshold * 100.0,
-        d.adjusted_p * 100.0,
+        "{verb} — {gloss}. Need ≥{} at stake {stake:.1}; you have {}{corr}.{note}",
+        chance(d.proceed_threshold),
+        chance(d.adjusted_p),
     );
     Ok((
         text,

@@ -66,7 +66,8 @@ are unusually good, or you are not updating on evidence you have already seen.
 
 The instant reality answers — a test runs, the bug is found, the task ships.
 **Before** you rationalize. The urge to think "I basically knew that" is hindsight
-bias; resolving immediately is how you beat it.
+bias; resolving immediately is how you beat it. A prediction that is pinned to a command
+is settled by `ana run <id> -- <that command>` and no other way; `ana show <id>` prints the line.
 
 ## How to use the result
 

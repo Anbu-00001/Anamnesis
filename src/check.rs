@@ -359,11 +359,23 @@ pub fn at_odds(statement: &str, check: &str, to_fail: bool) -> Option<&'static s
 /// The check is stored text, so it is quoted through [`untrusted::line`] like anything
 /// else from the ledger that is about to reach a person or a model.
 pub fn pinned_message(id: &str, check: &str) -> String {
-    let id = untrusted::tag(id);
-    let check = untrusted::line(check, untrusted::MAX_LINE);
+    let shown = untrusted::line(check, untrusted::MAX_LINE);
     format!(
-        "[{id}] is pinned to the check `{check}`, so it is settled only by running that command: `ana run {id} -- {check}`. It cannot be resolved by hand, because then the command could be chosen after the outcome is known."
+        "[{}] is pinned to the check `{shown}`, so it is settled only by running that command: {}. It cannot be resolved by hand, because then the command could be chosen after the outcome is known.",
+        untrusted::tag(id),
+        run_line(id, check)
     )
+}
+
+/// The line that settles claim `id`, to be typed as it stands. A check that [`untrusted::line`] cuts or
+/// changes would not be the pinned one any more, so for that it says where the command is.
+pub fn run_line(id: &str, check: &str) -> String {
+    let id = untrusted::tag(id);
+    if untrusted::line(check, untrusted::MAX_LINE) == check {
+        format!("`ana run {id} -- {check}`")
+    } else {
+        format!("`ana run {id} -- ` and that command as `ana show {id}` gives it")
+    }
 }
 
 /// A check that passed every time a machine graded it.
@@ -450,10 +462,31 @@ pub fn exit_byte(code: i32) -> u8 {
     }
 }
 
+#[cfg(unix)]
+fn signal_of(status: &std::process::ExitStatus) -> Option<i32> {
+    std::os::unix::process::ExitStatusExt::signal(status)
+}
+#[cfg(not(unix))]
+fn signal_of(_: &std::process::ExitStatus) -> Option<i32> {
+    None
+}
+
+/// What `ana` ends with where a program could not be started: 127 if there is none of that name and
+/// 126 otherwise, as a shell, `env`, `nice` and `timeout` do.
+pub fn exit_unstarted(e: &io::Error) -> u8 {
+    match e.kind() {
+        io::ErrorKind::NotFound => 127,
+        _ => 126,
+    }
+}
+
 /// A command that has finished.
 pub struct Ran {
     /// Its exit code, or `None` if a signal ended it: then there is no status to grade.
     pub code: Option<i32>,
+    /// What `ana` ends with in its place: that code, or 128 and the number of the signal, as a shell
+    /// says it.
+    pub exit: u8,
     /// What its output showed, from the whole of it and not only the end.
     pub facts: RunFacts,
 }
@@ -555,6 +588,11 @@ pub fn run_command(argv: &[String]) -> io::Result<Ran> {
     }
     Ok(Ran {
         code: status.code(),
+        exit: match (status.code(), signal_of(&status)) {
+            (Some(code), _) => exit_byte(code),
+            (_, Some(signal)) => exit_byte(128 + signal),
+            _ => 1,
+        },
         facts,
     })
 }

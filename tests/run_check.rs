@@ -1206,7 +1206,7 @@ fn a_line_that_would_be_graded_wrongly_or_not_at_all_does_nothing() {
         &[],
         "ana try 0.9 'x' -- no_such_program_xyz -q",
     );
-    assert_eq!(code, 1);
+    assert_eq!(code, 127);
     assert!(
         err.contains("could not start `no_such_program_xyz`"),
         "{err}"
@@ -1325,6 +1325,102 @@ fn the_same_line_again_settles_the_claim_that_a_run_left_open() {
     let _ = fs::remove_dir_all(&home);
 }
 
+/// The way to settle a claim is a line to paste. One with a `<` in it was printed with a look-alike,
+/// a long one was cut, and either was then refused as another command.
+#[test]
+fn a_line_that_is_printed_to_be_typed_is_the_command_as_it_was_pinned() {
+    let home = shop("paste");
+    let ledger = home.join(".anamnesis.json");
+    let said = "echo \"sums.txt: No such file or directory\" >&2; exit 1";
+    let long = format!("{said} # {}", "a word and ".repeat(20));
+    for (n, script) in [said, &long].into_iter().enumerate() {
+        let command = format!("sh -c '{script}'");
+        let line = format!("ana try 0.7 'the sums are right' -- {command}");
+        let (code, out, err) = typed(&home, "Shop", &[], &line);
+        let id = added(&out);
+        let run = format!("ana run {id} -- {command}");
+        assert_eq!(code, 1);
+        let why =
+            "exited 1, but its output names something that is missing, and no test that failed, so";
+        assert!(err.contains(why), "{err}");
+        assert!(err.ends_with(&format!("or `{run}`.\n")), "{err}");
+        // Every other place says the same line, or that the command stands elsewhere.
+        let (_, shown, _) = typed(&home, "Shop", &[], &format!("ana show {id}"));
+        assert!(
+            shown.contains(&format!("settle it with: {run}\n")),
+            "{shown}"
+        );
+        let (_, _, refused) = typed(&home, "Shop", &[], &format!("ana resolve {id} yes"));
+        let elsewhere = format!("`ana run {id} -- ` and that command as `ana show {id}` gives it");
+        assert!(refused.contains(&elsewhere), "{refused}");
+        assert!(
+            !refused.contains('›') || !refused.contains("-- sh -c"),
+            "{refused}"
+        );
+        // One that was typed wrong is shown beside the right one, and both as they are.
+        let other = format!("ana run {id} -- cat '<two  words>'");
+        let (_, _, err) = typed(&home, "Shop", &[], &other);
+        let both = format!("is pinned to `{command}`, and you gave `cat <two  words>`.");
+        assert!(err.contains(&both), "{err}");
+        let (_, _, err) = typed(&home, "Shop", &[], &run);
+        assert!(
+            !err.contains("is pinned to"),
+            "it does not take its own line: {err}"
+        );
+        assert_eq!(claims(&ledger).len(), n + 1);
+    }
+    let _ = fs::remove_dir_all(&home);
+}
+
+/// `env`, `nice` and `timeout` end with 127 where there is no such program and 126 where it cannot be
+/// run, and a shell with 128 and the signal's number where one ended it. An `ana` in front of a command
+/// is one of them, and whoever reads only the status should not take a kill for a failed test.
+#[test]
+fn it_ends_as_a_shell_would_say_that_the_command_did() {
+    let home = shop("exits");
+    fs::write(home.join("Shop/plain.txt"), "no program\n").unwrap();
+    for (command, code) in [
+        ("no_such_program_xyz", 127),
+        ("./plain.txt", 126),
+        ("sh -c 'kill -9 $$'", 137),
+        ("sh -c 'kill -TERM $$'", 143),
+        ("sh -c 'test -e gone || exit 3'", 3),
+    ] {
+        let line = format!("ana try 0.7 'it holds' -- {command}");
+        assert_eq!(typed(&home, "Shop", &[], &line).0, code, "{line}");
+        let pin = format!("ana add 'it holds too' --prob 0.7 --check \"{command}\"");
+        let (_, out, err) = typed(&home, "Shop", &[], &pin.replace("$$", "\\$\\$"));
+        let id = out
+            .split(['[', ']'])
+            .nth(1)
+            .unwrap_or_else(|| panic!("{err}"));
+        let run = format!("ana run {id} -- {command}");
+        assert_eq!(typed(&home, "Shop", &[], &run).0, code, "{run}");
+    }
+    let _ = fs::remove_dir_all(&home);
+}
+
+/// 0.996 was shown as 100%, which nobody had said and which costs without bound when it is wrong.
+#[test]
+fn a_chance_short_of_certain_is_not_shown_as_certain() {
+    let home = shop("percent");
+    ends(&home, "pytest-3pass", 0);
+    for (prob, shown) in [
+        ("0.996", "99.6%"),
+        ("0.9999", "99.99%"),
+        ("0.004", "0.4%"),
+        ("0.85", "85%"),
+        ("1", "100%"),
+        ("0", "0%"),
+    ] {
+        let line = format!("ana try {prob} 'said {prob}' -- pytest -q");
+        let (_, out, _) = typed(&home, "Shop", &[], &line);
+        assert!(out.contains(&format!("]  {shown}  \"said")), "{out}");
+        assert!(out.contains(&format!("you said {shown} ")), "{out}");
+    }
+    let _ = fs::remove_dir_all(&home);
+}
+
 /// The hooks read the agent's ledger. A plugin's user has set no variable that points the command
 /// line there, so what an agent logged from its shell went to the person's, and a claim pinned over
 /// MCP could not be settled at all: `ana run` found no such id.
@@ -1431,7 +1527,7 @@ fn the_same_line_typed_while_the_first_still_runs_is_a_claim_of_its_own() {
     let line = "ana try 0.9 'it ends' -- sh -c 'kill -9 $$'";
     for _ in 0..2 {
         let (code, _, err) = typed(&home, "Shop", &[], line);
-        assert_eq!(code, 1);
+        assert_eq!(code, 137);
         assert!(err.contains("ended by a signal"), "{err}");
         assert!(err.contains("type the same line again"), "{err}");
     }

@@ -175,9 +175,10 @@ claim is settled by it. Pinning closes that, in one line:
 ana try 0.8 "the suite passes" -- cargo test
 ```
 
-The prediction is in the ledger before the command starts, pinned to the words behind the `--`.
-The command then runs as it would have by itself, prints what it prints, and its exit status is
-the grade and `ana`'s own exit status too. The claim is due today and gets its tags by itself:
+The number is the chance that your sentence comes true. The prediction is in the ledger before the
+command starts, pinned to the words behind the `--`. The command then runs as it would have by
+itself and prints what it prints. Its exit status grades the claim, and is `ana`'s own exit status
+too. The claim is due today and gets its tags by itself:
 `project:<the repository's folder>`, for a test run `kind:tests-pass`, and in a shell of Claude Code
 `who:claude` and `session:<date>`; `--tags` adds more. The post-tool hooks add `model:`, which the
 command cannot know, from Claude Code's own transcript. If the run should fail, put `--fails` before
@@ -185,8 +186,10 @@ the `--`. A sentence that says the opposite, such as "the new test fails" withou
 refused before anything is logged or run, and so is a command that settles nothing.
 
 A run that gives no answer, because no test ran or a signal ended it, leaves the claim open, and the
-same line typed again asks the same question again; another probability is kept as a revision. A
-program that cannot be started leaves no claim.
+same line typed again on the same day asks the same question again; another probability is kept as a
+revision. A program that cannot be started leaves no claim. As behind `env` or `timeout`, the exit
+status is then 127 or 126, and where a signal ended the command 128 and its number. If `ana` itself is
+killed with the run, the same line is a new claim: run or void the old one.
 
 `ana try` runs whatever stands behind its `--`. A permission rule for `ana try *` therefore allows
 every command, and none of the plugin's commands asks for one.
@@ -196,10 +199,11 @@ every command, and none of the plugin's commands asks for one.
 To predict now and run later:
 
 ```bash
-ana add "the suite passes" --prob 0.8 --by "$(date +%F)" --tags kind:tests-pass --check "cargo test"
+ana add "the suite passes" --prob 0.8 --by "$(date +%F)" --tags who:claude,kind:tests-pass --check "cargo test"
 ana run <id> -- cargo test
 ```
 
+`ana add` takes the tags as you write them, and adds none.
 `--check` fixes the command *before the outcome is known*. `ana run` runs the command
 it is given (no shell), passes its output through, and takes the status from that
 process, so there is no hook payload to misread and nothing to swallow it. It refuses

@@ -1433,9 +1433,9 @@ pub fn pre_tool(input: &Value, ledger: &Ledger, ledger_path: &Path) -> Option<Va
     log(ledger_path, &run, runner, action);
     Some(deny(match pin {
         Some(c) => format!(
-            "anamnesis: you already logged the pinned prediction [{id}], but this is the bare command, so no one would grade it. Nothing was run. Run it as: ana run {id} -- {check} (from the directory the tests run in). It takes the verdict from the exit status and prints the command's own output. (Said once per session.)",
+            "anamnesis: you already logged the pinned prediction [{id}], but this is the bare command, so no one would grade it. Nothing was run. Run it as {line}, from the directory the tests run in. It takes the verdict from the exit status and prints the command's own output. (Said once per session.)",
             id = untrusted::tag(&c.id),
-            check = untrusted::line(c.pinned().unwrap_or(""), untrusted::MAX_LINE),
+            line = crate::check::run_line(&c.id, c.pinned().unwrap_or("")),
         ),
         None => {
             let line = one_line(cmd, &plain, "");

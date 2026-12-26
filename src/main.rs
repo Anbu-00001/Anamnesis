@@ -18,9 +18,10 @@ use anamnesis::model::{
     compose_reasoning, gen_id, normalize_tags, Claim, ClaimKind, Forecast, NumericForecast,
     Outcome, Resolution,
 };
+use anamnesis::report::{self, chance};
 use anamnesis::scoring::{self, NumericSample};
 use anamnesis::untrusted::{line, printable, tag, MAX_LINE};
-use anamnesis::{mcp, report, store};
+use anamnesis::{mcp, store};
 
 // What everything below prints with. The macros of `std` panic once the reader has gone, as it has
 // after ten lines of `ana list | head`. Here the rest of the text is dropped, and the command ends
@@ -449,21 +450,30 @@ fn cmd_run(cli: &Cli, id: &str, command: &[String]) -> Result<ExitCode, String> 
     if !c.check_matches(command) {
         return Err(format!(
             "[{cid}] is pinned to `{}`, and you gave `{}`. Nothing was run. The command is fixed when the claim is logged so that it cannot be chosen once the outcome is known.",
-            line(check, MAX_LINE),
-            line(&command.join(" "), MAX_LINE)
+            printable(check),
+            printable(&command.join(" "))
         ));
     }
     let to_fail = c.is_to_fail();
     drop(ledger);
 
-    let ran = start(command)?;
-    settle(cli, &path, &cid, to_fail, command, ran, None)
+    match start(command) {
+        Ok(ran) => settle(cli, &path, &cid, to_fail, command, ran, None),
+        Err((why, exit)) => {
+            eprintln!("error: {why}");
+            Ok(exit)
+        }
+    }
 }
 
-/// Run `command`, passing its output through.
-fn start(command: &[String]) -> Result<anamnesis::check::Ran, String> {
-    anamnesis::check::run_command(command)
-        .map_err(|e| format!("could not start `{}`: {e}", line(&command[0], 80)))
+/// Run `command`, passing its output through. Where it cannot be started, the reason, and what to end
+/// with.
+fn start(command: &[String]) -> Result<anamnesis::check::Ran, (String, ExitCode)> {
+    use anamnesis::check;
+    check::run_command(command).map_err(|e| {
+        let why = format!("could not start `{}`: {e}", line(&command[0], 80));
+        (why, ExitCode::from(check::exit_unstarted(&e)))
+    })
 }
 
 /// `ana try PROB "<statement>" -- <command>`: log the prediction, then run the command and grade it,
@@ -538,7 +548,7 @@ fn cmd_try(
             let before = c.forecasts.last().and_then(|f| f.prob);
             let revised = before.filter(|p| *p != prob).map(|p| {
                 c.forecasts.push(forecast);
-                format!(" ({} → {})", pct(p), pct(prob))
+                format!(" ({} → {})", chance(p), chance(prob))
             });
             let id = tag(&c.id);
             let revised = revised.unwrap_or_default();
@@ -548,7 +558,11 @@ fn cmd_try(
         }
         None => {
             let id = new_id(&ledger, statement, now);
-            let said = format!("added [{id}]  {}  \"{}\"", pct(prob), printable(statement));
+            let said = format!(
+                "added [{id}]  {}  \"{}\"",
+                chance(prob),
+                printable(statement)
+            );
             ledger.claims.push(Claim {
                 id: id.clone(),
                 statement: statement.to_string(),
@@ -576,16 +590,18 @@ fn cmd_try(
         println!("{said}");
     }
 
-    let ran = match start(command) {
-        Ok(ran) => ran,
-        // Nothing was run and nothing found out, so there is nothing to keep.
-        Err(e) if is_new => {
-            change(&path, |ledger| ledger.claims.retain(|c| c.id != id))?;
-            return Err(format!("{e}, so [{id}] was taken out again."));
-        }
-        Err(e) => return Err(format!("{e}. [{id}] is still open.")),
+    let (why, exit) = match start(command) {
+        Ok(ran) => return settle(cli, &path, &id, fails, command, ran, Some(&pinned)),
+        Err(unstarted) => unstarted,
     };
-    settle(cli, &path, &id, fails, command, ran, Some(&pinned))
+    if is_new {
+        // Nothing was run and nothing found out, so there is nothing to keep.
+        change(&path, |ledger| ledger.claims.retain(|c| c.id != id))?;
+        eprintln!("error: {why}, so [{id}] was taken out again.");
+    } else {
+        eprintln!("error: {why}. [{id}] is still open.");
+    }
+    Ok(exit)
 }
 
 /// The tags `ana try` gives a claim beside those it was given: its project, for a test run which way it
@@ -642,14 +658,13 @@ fn settle(
         None => Err("the command was ended by a signal, so there is no exit status and".into()),
     };
     // The command's own code is ana's, so `ana run -- cargo test` can stand in for it.
-    let exit = ran.code.map_or(ExitCode::FAILURE, |code| {
-        ExitCode::from(anamnesis::check::exit_byte(code))
-    });
+    let exit = ExitCode::from(ran.exit);
     let (code, happened) = match answer {
         Ok(answer) => answer,
         Err(why) => {
+            // What was typed just now is no stranger's text, and has to be a line that can be typed.
             let how = tried.map_or(String::new(), |check| {
-                let check = line(check, MAX_LINE);
+                let check = printable(check);
                 format!(": type the same line again, or `ana run {cid} -- {check}`")
             });
             eprintln!("ana: {why} [{cid}] was not graded. It is still open{how}.");
@@ -716,7 +731,7 @@ fn settle(
         };
         println!(
             "[{cid}] resolved {truth}  you said {}  →  Brier {:.3} on this one",
-            pct(prob),
+            chance(prob),
             brier
         );
         // Above the last line, which `| tail -1` leaves and the outcome log reads (`seen`).
@@ -1350,7 +1365,7 @@ fn note_certainty(p: f64) {
     if p == 0.0 || p == 1.0 {
         eprintln!(
             "note: {} is certainty. If it turns out wrong, its log score is the worst there is (clamped to 13.8); say 0.99 or 0.01 if any doubt is left.",
-            pct(p)
+            chance(p)
         );
     }
 }
@@ -1437,10 +1452,6 @@ fn cmd_trial(
 fn parse_date(s: &str) -> Result<NaiveDate, String> {
     NaiveDate::parse_from_str(s, "%Y-%m-%d")
         .map_err(|_| format!("could not parse date '{s}' (expected YYYY-MM-DD)"))
-}
-
-fn pct(p: f64) -> String {
-    format!("{:.0}%", p * 100.0)
 }
 
 fn out_json(v: Value) {
@@ -1633,15 +1644,15 @@ fn run(cli: Cli) -> Result<(), String> {
                     ClaimKind::Binary => {
                         println!(
                             "added [{id}]  {}  \"{}\"",
-                            pct(disp_prob.unwrap()),
+                            chance(disp_prob.unwrap()),
                             printable(&statement)
                         )
                     }
                     ClaimKind::Numeric => {
                         let iv = disp_iv.unwrap();
                         println!(
-                            "added [{id}]  {:.0}% interval [{}, {}]  \"{}\"",
-                            iv.level * 100.0,
+                            "added [{id}]  {} interval [{}, {}]  \"{}\"",
+                            chance(iv.level),
                             iv.low,
                             iv.high,
                             printable(&statement)
@@ -1690,7 +1701,7 @@ fn run(cli: Cli) -> Result<(), String> {
                             interval: None,
                             because: because.clone(),
                         },
-                        format!("{} → {}", pct(old), pct(p)),
+                        format!("{} → {}", chance(old), chance(p)),
                     )
                 }
                 ClaimKind::Numeric => {
@@ -1711,7 +1722,7 @@ fn run(cli: Cli) -> Result<(), String> {
                             interval: Some(iv),
                             because: because.clone(),
                         },
-                        format!("[{}, {}] @ {:.0}%", iv.low, iv.high, level * 100.0),
+                        format!("[{}, {}] @ {}", iv.low, iv.high, chance(level)),
                     )
                 }
             };
@@ -1792,14 +1803,14 @@ fn run(cli: Cli) -> Result<(), String> {
                         let truth = if o.happened() { "TRUE" } else { "FALSE" };
                         println!(
                             "[{cid}] resolved {truth}.  you said {}  →  Brier {:.3} on this one",
-                            pct(prob),
+                            chance(prob),
                             brier
                         );
                         if revisions > 1 {
                             if let (Some(fp), Some(fb)) = (final_prob, final_brier) {
                                 println!(
                                     "  graded on your FIRST forecast; you later revised to {} ({:.3} — shown, not graded)",
-                                    pct(fp),
+                                    chance(fp),
                                     fb
                                 );
                             }
@@ -2001,7 +2012,9 @@ fn run(cli: Cli) -> Result<(), String> {
             for c in ledger.claims.iter().filter(|c| keep(c)) {
                 shown += 1;
                 let belief = match c.kind {
-                    ClaimKind::Binary => c.current_prob().map(pct).unwrap_or_else(|| "  ?".into()),
+                    ClaimKind::Binary => {
+                        c.current_prob().map(chance).unwrap_or_else(|| "  ?".into())
+                    }
                     ClaimKind::Numeric => c
                         .current_interval()
                         .map(|i| format!("[{},{}]", i.low, i.high))
@@ -2060,7 +2073,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 println!("  tags: {}", printable(&c.tags.join(", ")));
             }
             if let Some(check) = c.pinned() {
-                let shown = line(check, MAX_LINE);
+                let shown = printable(check);
                 let to_fail = if c.is_to_fail() {
                     ", which is to fail"
                 } else {
@@ -2104,9 +2117,9 @@ fn run(cli: Cli) -> Result<(), String> {
                     " "
                 };
                 let belief = match (f.prob, f.interval) {
-                    (Some(p), _) => pct(p),
+                    (Some(p), _) => chance(p),
                     (_, Some(iv)) => {
-                        format!("[{}, {}] @ {:.0}%", iv.low, iv.high, iv.level * 100.0)
+                        format!("[{}, {}] @ {}", iv.low, iv.high, chance(iv.level))
                     }
                     _ => "?".into(),
                 };
@@ -2248,19 +2261,19 @@ fn run(cli: Cli) -> Result<(), String> {
                 };
                 let corr = if earned {
                     format!(
-                        "  (corrected {:.0}%→{:.0}% from {n} resolved calls)",
-                        p * 100.0,
-                        d.adjusted_p * 100.0
+                        "  (corrected {}→{} from {n} resolved calls)",
+                        chance(p),
+                        chance(d.adjusted_p)
                     )
                 } else {
                     String::new()
                 };
                 println!("{verb}  —  {gloss}");
                 println!(
-                    "  need ≥{:.0}% to proceed at stake {:.1}; you have {:.0}%{corr}",
-                    d.proceed_threshold * 100.0,
+                    "  need ≥{} to proceed at stake {:.1}; you have {}{corr}",
+                    chance(d.proceed_threshold),
                     *stake,
-                    d.adjusted_p * 100.0
+                    chance(d.adjusted_p)
                 );
                 // A collapsed map returns the same act for every stated p. Say so,
                 // or it reads as the gate ignoring the input.
