@@ -69,7 +69,7 @@ ANAMNESIS — the shape of your judgement
 
   Resolution discipline   88% graded (44 of 50)  ·  2 overdue
     ⚠ 2 claim(s) past due and ungraded — resolve them; until you do, the numbers below rest on a self-selected sample.
-    Your ungraded calls are more CAUTIOUS than your graded ones (boldness 0.62 vs 0.76, ASMD 0.79) — your graded sample leans bold relative to what you actually predicted.
+    Your ungraded calls are more CAUTIOUS than your graded ones (boldness 0.62 vs 0.75, ASMD 0.95) — your graded sample leans bold relative to what you actually predicted.
 
   VERDICT          NO MISCALIBRATION FOUND
                    At your 35 calls, this test catches a forecaster 30% too extreme only 0% of the time, so this silence says little.

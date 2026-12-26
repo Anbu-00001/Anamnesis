@@ -525,7 +525,7 @@ whether you are calibrated. The plain report, the cat, the badge, the HTML card,
 |---|---|
 | `insufficient_data` | fewer than 20 graded calls |
 | `no_evidence_of_miscalibration` | e below 20. MCB may sit above its floor, which one calibrated forecaster in twenty does on any look; at 1.5× the floor or more the report says the two checks disagree. There, and from e = 3 on, where `decide` begins to correct your numbers, the plain report, the badge and the session line speak of signs short of proof, and the cat says neither DIALED IN nor NOTHING OFF YET |
-| `calibrated_but_uninformative` | e below 20 and DSC ≈ 0, with MCB under 1.5× its floor (or, with two or more forecast values, DSC ≈ 0 whatever e is) |
+| `calibrated_but_uninformative` | e below 20 and DSC ≈ 0, with MCB under 1.5× its floor (or, with two or more forecast values, DSC ≈ 0 whatever e is). Only where an order would have shown: not where every call came out the same way, and not where more than one in twenty records drawn from your own numbers show none either |
 | `overconfident` / `underconfident` | e ≥ 20, however small the error, with a clear direction |
 | `biased_yes` / `biased_no` | as above, with a directional lean dominating |
 | `miscalibrated_both_ways` | as above, but the gap is too small to name a direction |
@@ -714,7 +714,7 @@ intervals grows), and CRPS needs a distribution shape that was never recorded.
 | **Wilson interval** | small-n interval on the base rate |
 | **Risk–coverage** | error among your most-confident calls vs all — when to trust your own judgement |
 | **Stake-weighted Brier** | are you miscalibrated on the calls that *matter*? |
-| **`asmd`** | standardized difference in boldness between graded and ungraded calls — the missing-not-at-random check |
+| **`asmd`** | standardized difference in boldness between graded and ungraded calls — the missing-not-at-random check. Told above 0.1, and only past two standard errors of a chance split, `2·sqrt(1/n + 1/m)` |
 | **`dialectical_mean`** | averages a first estimate with a deliberate "consider the opposite" second (Herzog & Hertwig 2009). An elicitation aid, not a score |
 
 ## 8. Deliberately not built

@@ -127,6 +127,27 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   over eleven levels stays under that floor, and read `DIALED IN, no miscalibration found` beside
   `miscalibration is REAL`. False alarms hardly grow: of 600 made-up forecasters without any error,
   each looked at ten times, 7 were ever told of one, and 6 by the old rule. The bound is 30.
+- **An agent whose tests had all passed was told that its confidence sorts nothing**, and to spread
+  its numbers out. Where everything came true there was nothing to tell apart. Of made-up
+  forecasters without any error who say 90% or 95%, 48 in 100 were told the same after 20 calls,
+  and 22 after 50. The verdict is now given only where an order would have shown: not where all
+  calls came out one way, and not where more than one in twenty records drawn from the same
+  forecasts show none either.
+- **Under a withheld verdict the badge and the card still showed a score.** The verdict is withheld
+  when more than one settled claim in ten was voided or reworded, because every score then describes
+  a tidied record. The Brier score and the gauge stood there all the same, the full report judged
+  the number ranges, and the line that opens a session could name a bad group. None does now.
+- **The plain report did not name a group of calls that was proven off.** It said that nothing was
+  demonstrably off, while a table in the full report named the group. Both say it at the top now,
+  and so do the badge (`Off in one group`) and the line that opens a session.
+- **"Your ungraded calls are BOLDER than your graded ones" was mostly chance.** It was printed for
+  67 of 100 random splits into 200 graded and 20 open calls, and it compared the probabilities, not
+  how bold they are. It now compares the boldness of first forecasts, and speaks only past two
+  standard errors (`boldness_differs` in the JSON).
+- The report said some things that the numbers beside them did not bear out: "right on average" of
+  a record that was far off, "trust the bold ones" under OVERCONFIDENT, "not by more than luck could
+  manage" where nothing had been shown of luck, "Based on 0 resolved" of a record of number ranges,
+  and "That's sharp." of a single call.
 - **`--interval 120 180` was refused**, though the README showed it so, and more than a third of
   the intervals agents typed had that form. `ana add` and `ana update` now read two numbers as
   `120..180`. A range that begins below zero (`-5..5`), and `ana resolve <id> --value -3`, no

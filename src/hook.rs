@@ -18,7 +18,7 @@ use chrono::{NaiveDate, Utc};
 use serde_json::{json, Value};
 
 use crate::model::{Claim, Ledger, Outcome, Resolution, ResolvedBy};
-use crate::report::{signs_short_of_proof, ReportData, Verdict};
+use crate::report::{right_on_average, signs_short_of_proof, worst_group, ReportData, Verdict};
 use crate::seen::{self, Reader};
 use crate::store;
 use crate::untrusted;
@@ -201,11 +201,19 @@ fn standing_line(d: &ReportData) -> Option<String> {
             "NO VERDICT: {} of your {} settled claims {}, so no reading of your {n} graded calls can be trusted. Resolve a claim when it answers, even when it went against you; void only a question that stopped making sense, and reword only before the answer is in sight.",
             d.voids.edited().0, d.voids.settled, d.voids.edited().1
         ),
+        Verdict::NoEvidenceOfMiscalibration if worst_group(d).is_some() => format!(
+            "no miscalibration proven over all {n} graded calls together, but one group is off:"
+        ),
         Verdict::NoEvidenceOfMiscalibration if signs_short_of_proof(d) => format!(
             "no miscalibration proven across {n} graded calls, but there are signs that your confidence is off — see `ana report`"
         ),
         Verdict::NoEvidenceOfMiscalibration => format!(
             "no miscalibration found across {n} graded calls — which is not proof you are calibrated, only that nothing shows otherwise"
+        ),
+        Verdict::CalibratedButUninformative if !right_on_average(d) => format!(
+            "your confidence does not separate the calls that come true from the rest ({n} graded): right {} of the time while claiming about {}. Give a high number only where something sets the call apart.",
+            pct(d.accuracy),
+            pct(d.mean_confidence)
         ),
         Verdict::CalibratedButUninformative => format!(
             "right on average across {n} calls, but your confidence does not separate the ones that come true — spread your probabilities out"
@@ -236,29 +244,15 @@ fn pct(v: Option<f64>) -> String {
     v.map_or_else(|| "—".into(), |x| format!("{:.0}%", x * 100.0))
 }
 
-/// The worst per-kind slice, but only once it clears the multiplicity-corrected
-/// bar — searching K subgroups for the worst one is K tests, not one.
+/// The worst per-kind slice, by [`worst_group`]. Naming an agent's "worst group" from a slice of the
+/// record that happens to be tagged is advice drawn from a self-selected sample. Measured: 363 of 422
+/// claims on a real ledger carried no `kind:` tag at all, so no grouping is selected there and this
+/// stays quiet.
 fn worst_kind(d: &ReportData) -> Option<String> {
-    // Naming an agent's "worst group" from a slice of the record that happens to
-    // be tagged is advice drawn from a self-selected sample. Measured: 363 of 422
-    // claims on a real ledger carried no `kind:` tag at all, so no grouping is
-    // selected there and this stays quiet.
-    let ns = d.group_by.as_deref()?;
-    let threshold = d.kind_alarm_threshold?;
-    let (row, e) = d
-        .by_kind
-        .iter()
-        .filter_map(|t| t.eprocess.map(|e| (t, e)))
-        .filter(|&(_, e)| e >= threshold)
-        .max_by(|a, b| a.1.total_cmp(&b.1))?;
-    let dir = match row.confidence_gap {
-        Some(g) if g > 0.0 => "overconfident",
-        Some(_) => "underconfident",
-        None => "miscalibrated",
-    };
+    let (row, e, dir) = worst_group(d)?;
     Some(format!(
         "  worst group: {}:{} is really {dir} (e={e:.0}, n={}, K={}) — trust those calls least",
-        untrusted::tag(ns),
+        untrusted::tag(d.group_by.as_deref()?),
         untrusted::tag(&row.tag),
         row.n,
         d.group_k
@@ -2101,6 +2095,77 @@ mod tests {
         let signs = line(23);
         assert!(!signs.contains(nothing), "{signs}");
         assert!(signs.contains("there are signs"), "{signs}");
+    }
+
+    /// The opening line of a session, for three records whose average was off, or whose one bad kind
+    /// was named only after "nothing shows otherwise".
+    #[test]
+    fn the_standing_line_claims_no_more_than_the_record() {
+        let line = |rows: &[(&str, f64, usize, usize)]| {
+            let claims: Vec<_> = rows
+                .iter()
+                .flat_map(|&(kind, prob, n, hits)| {
+                    (0..n).map(move |i| {
+                        let came_true = i * hits / n != (i + 1) * hits / n;
+                        serde_json::json!({
+                            "id": format!("{kind}{i:03}{}", prob * 100.0), "statement": "s", "kind": "binary",
+                            "tags": ["who:claude", format!("kind:{kind}")],
+                            "created_at": "2025-06-01T00:00:00Z", "resolve_by": "2025-06-02",
+                            "forecasts": [{"at": "2025-06-01T00:00:00Z", "prob": prob}],
+                            "resolution": {"at": "2025-06-01T01:00:00Z", "outcome": came_true.to_string()}
+                        })
+                    })
+                })
+                .collect();
+            let ledger: Ledger =
+                serde_json::from_value(serde_json::json!({ "claims": claims })).unwrap();
+            standing_line(&ReportData::compute(&ledger, None, 10, today_for_test())).unwrap()
+        };
+        let off = line(&[("a", 0.7, 100, 52), ("a", 0.9, 100, 50)]);
+        assert!(!off.contains("right on average"), "{off}");
+        assert!(
+            off.contains("right 51% of the time while claiming about 80%"),
+            "{off}"
+        );
+        let passed = line(&[("a", 0.9, 15, 15), ("a", 0.95, 15, 15)]);
+        assert!(!passed.contains("spread your probabilities"), "{passed}");
+        let one_kind = line(&[("a", 0.8, 100, 82), ("b", 0.2, 100, 18), ("c", 0.8, 40, 20)]);
+        assert!(!one_kind.contains("nothing shows otherwise"), "{one_kind}");
+        assert!(one_kind.contains("one group is off"), "{one_kind}");
+    }
+
+    /// Under a withheld verdict no reading is given, that of a single kind included.
+    #[test]
+    fn no_kind_is_judged_under_a_withheld_verdict() {
+        let claim = |i: usize, kind: &str, came_true: bool, void: bool| {
+            let mut c = serde_json::json!({
+                "id": format!("{kind}{i:02}"), "statement": "s", "kind": "binary",
+                "tags": ["who:claude", format!("kind:{kind}")],
+                "created_at": "2025-06-01T00:00:00Z", "resolve_by": "2025-06-02",
+                "forecasts": [{"at": "2025-06-01T00:00:00Z", "prob": 0.9}],
+            });
+            if void {
+                c["void"] = serde_json::json!({"at": "2025-06-01T01:00:00Z", "reason": "r"});
+            } else {
+                c["resolution"] = serde_json::json!(
+                    {"at": "2025-06-01T01:00:00Z", "outcome": came_true.to_string()});
+            }
+            c
+        };
+        let named = |voids: usize| {
+            let claims: Vec<_> = (0..40)
+                .map(|i| claim(i, "approach", i % 2 == 0, false))
+                .chain((0..40).map(|i| claim(i, "estimate", i % 10 != 0, false)))
+                .chain((0..voids).map(|i| claim(i, "gone", false, true)))
+                .collect();
+            let ledger: Ledger =
+                serde_json::from_value(serde_json::json!({ "claims": claims })).unwrap();
+            let d = ReportData::compute(&ledger, None, 10, today_for_test());
+            assert_eq!(d.verdict == Verdict::Withheld, voids > 0);
+            worst_kind(&d).is_some()
+        };
+        assert!(named(0));
+        assert!(!named(20));
     }
 
     /// A voided claim is nobody's to resolve, so the list of what is due leaves it out.

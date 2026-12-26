@@ -438,10 +438,10 @@ def mean_boldness(probs: Sequence) -> Optional[float]:
 
 def asmd(a: Sequence, b: Sequence) -> Optional[float]:
     """Absolute standardized mean difference between two samples — the
-    covariate-balance / missing-not-at-random effect size (``> 0.1`` ⇒ the groups
-    differ enough that their split is unlikely to be random). An effect size, not a
-    test, so it does not false-alarm at small n. ``None`` when a group has < 2 points
-    or has no spread."""
+    covariate-balance / missing-not-at-random effect size (above ``0.1`` the groups
+    count as differing). It is no test: random splits of a small sample pass 0.1 most
+    of the time, so hold it against its standard error, about ``sqrt(1/n + 1/m)``.
+    ``None`` when a group has < 2 points or has no spread."""
     return _core.asmd(_floats(a), _floats(b))
 
 

@@ -358,11 +358,11 @@ pub fn mean_boldness(probs: &[f64]) -> Option<f64> {
 
 /// **Absolute standardized mean difference** between two samples — `|mean_a − mean_b|`
 /// divided by their pooled standard deviation. The standard covariate-balance /
-/// missing-not-at-random diagnostic: a value above `≈ 0.1` means the two groups
-/// differ enough on this variable that their split is unlikely to be random. It is
-/// an *effect size*, not a hypothesis test, so it does not false-alarm at small `n`
-/// the way a t/KS test would. `None` when either group has fewer than two points or
-/// there is no spread to standardize against.
+/// missing-not-at-random diagnostic: above `≈ 0.1` the two groups count as differing on
+/// this variable. It is an *effect size* and not a test, so it says nothing of chance: a
+/// random split of a small sample passes 0.1 most of the time, and whoever reads it has to
+/// hold it against its standard error, about `sqrt(1/n + 1/m)`. `None` when either group
+/// has fewer than two points or there is no spread to standardize against.
 pub fn asmd(a: &[f64], b: &[f64]) -> Option<f64> {
     if a.len() < 2 || b.len() < 2 {
         return None;
@@ -1251,21 +1251,45 @@ pub fn corp_brier(samples: &[Sample]) -> Option<Corp> {
 /// report never changes underneath a user who re-runs it. `None` below two
 /// samples.
 pub fn mcb_null_quantile(samples: &[Sample], draws: usize, q: f64, seed: u64) -> Option<f64> {
+    let mut mcbs: Vec<f64> = corps_if_right(samples, draws, seed)?
+        .iter()
+        .map(|c| c.0)
+        .collect();
+    mcbs.sort_by(f64::total_cmp);
+    Some(quantile_sorted(&mcbs, q))
+}
+
+/// How often these very forecasts would show **no order at all** if each of them were right: the
+/// share of the records drawn from the stated probabilities in which the isotonic fit levels
+/// everything to one value, which is a discrimination of zero.
+///
+/// It is what a missing order is worth as a finding. Over 50 calls at 0.9 and 0.95 one honest record
+/// in five shows none, so that says nothing about the forecaster; over 200 calls at 0.6 and 0.9
+/// hardly any does. `None` below two samples.
+pub fn no_order_rate(samples: &[Sample], draws: usize, seed: u64) -> Option<f64> {
+    let corps = corps_if_right(samples, draws, seed)?;
+    let none = corps.iter().filter(|c| c.1.abs() < 1e-9).count();
+    Some(none as f64 / draws as f64)
+}
+
+/// Miscalibration and discrimination of `draws` records in which every forecast is right: the same
+/// calls, with the outcomes drawn from the forecasts.
+fn corps_if_right(samples: &[Sample], draws: usize, seed: u64) -> Option<Vec<(f64, f64)>> {
     if samples.len() < 2 || draws == 0 {
         return None;
     }
     let mut state = seed;
     let mut sim: Vec<Sample> = samples.to_vec();
-    let mut mcbs = Vec::with_capacity(draws);
+    let mut corps = Vec::with_capacity(draws);
     for _ in 0..draws {
         for (t, s) in sim.iter_mut().zip(samples) {
             let u = (splitmix64(&mut state) >> 11) as f64 / (1u64 << 53) as f64;
             t.outcome = if u < s.prob { 1.0 } else { 0.0 };
         }
-        mcbs.push(corp_brier(&sim)?.mcb);
+        let c = corp_brier(&sim)?;
+        corps.push((c.mcb, c.dsc));
     }
-    mcbs.sort_by(f64::total_cmp);
-    Some(quantile_sorted(&mcbs, q))
+    Some(corps)
 }
 
 // ──────────────────── multi-strategy e-process (P0-3a) ──────────────────────
@@ -1925,6 +1949,25 @@ mod tests {
         // And it sits at or below its own noise floor: nothing to report.
         let floor = mcb_null_quantile(&samples, 400, 0.95, 0xA11CE).unwrap();
         assert!(corp.mcb <= floor, "mcb {} floor {floor}", corp.mcb);
+    }
+
+    /// Of two calls the fit keeps an order only where the lower one failed and the higher one came
+    /// true, so by hand the rate of none is 1 - (1 - p1) p2.
+    #[test]
+    fn the_rate_of_no_order_is_the_one_worked_out_by_hand() {
+        let rate = |ps: &[f64], draws| {
+            let samples: Vec<Sample> = ps.iter().map(|&p| Sample::new(p, true)).collect();
+            no_order_rate(&samples, draws, 7).unwrap()
+        };
+        for (low, high) in [(0.2, 0.7), (0.9, 0.95), (0.4, 0.5)] {
+            let by_hand = 1.0 - (1.0 - low) * high;
+            let drawn = rate(&[low, high], 40_000);
+            assert!((drawn - by_hand).abs() < 0.01, "{drawn} against {by_hand}");
+        }
+        assert_eq!(rate(&[0.6; 30], 100), 1.0, "one level has no order to show");
+        let far_apart = [[0.1; 50], [0.9; 50]].concat();
+        assert_eq!(rate(&far_apart, 400), 0.0);
+        assert!(no_order_rate(&[], 100, 7).is_none());
     }
 
     #[test]

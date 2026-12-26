@@ -143,9 +143,10 @@ const BRIER_CI_SEED: u64 = 0xA11A_5EED_C0FF_EE00;
 /// before a recency trend is worth showing at all.
 const EWMA_HALF_LIFE: f64 = 5.0;
 const TREND_MIN_N: usize = 10;
-/// Standardized-mean-difference threshold above which the graded and ungraded
-/// forecasts count as drawn from different distributions (the conventional
-/// covariate-balance / missing-not-at-random cutoff).
+/// The standardized mean difference in boldness from which graded and ungraded calls count as
+/// different (the conventional covariate-balance cutoff). It has to pass two standard errors of a
+/// chance split as well, `2·sqrt(1/n + 1/m)`: of random splits of 200 calls and 20, two in three
+/// pass 0.1.
 const SELECTION_ASMD_FLAG: f64 = 0.1;
 /// Draws and seed for the MCB noise floor. Fixed, so the floor never moves under
 /// a user who simply re-runs the report.
@@ -223,6 +224,35 @@ fn mcb_ratio(d: &ReportData) -> Option<f64> {
     }
 }
 
+/// The group whose calls are off beyond doubt, the worst where there are several: its row, its
+/// e-value and the way it leans. Searching K groups for the worst one is K tests, not one, so a row
+/// has to clear `EVIDENCE_ALARM × K` (Ville plus a union bound); below that the table only
+/// describes. Nothing under a withheld verdict. The reports and the hook all ask here.
+pub fn worst_group(d: &ReportData) -> Option<(&TagStat, f64, &'static str)> {
+    let threshold = d
+        .kind_alarm_threshold
+        .filter(|_| d.verdict != Verdict::Withheld)?;
+    let (row, e) = d
+        .by_kind
+        .iter()
+        .filter_map(|t| t.eprocess.map(|e| (t, e)))
+        .filter(|&(_, e)| e >= threshold)
+        .max_by(|a, b| a.1.total_cmp(&b.1))?;
+    let way = match row.confidence_gap {
+        Some(g) if g > 0.0 => "overconfident",
+        Some(_) => "underconfident",
+        None => "miscalibrated",
+    };
+    Some((row, e, way))
+}
+
+/// Whether both averages hold: as often right as sure, and as many calls true as said. Of calls that
+/// sort nothing the reports said "right on average" without looking.
+pub fn right_on_average(d: &ReportData) -> bool {
+    let near = |x: Option<f64>| x.is_some_and(|x| x.abs() <= AVERAGE_NEAR);
+    near(d.confidence_gap) && near(d.directional_bias)
+}
+
 /// Signs of an error that prove nothing yet: an e-value at which `decide` begins to correct your
 /// numbers, or an error well over its noise floor in a record of some size. The verdict stays at
 /// "no miscalibration found"; what is said beside it may not be "nothing is off".
@@ -242,6 +272,8 @@ const DIRECTION_MIN_GAP: f64 = 0.02;
 /// Below this much discrimination, the forecasts do not order the outcomes at
 /// all, and that fact outranks anything to be said about their level.
 const DSC_UNINFORMATIVE: f64 = 1e-9;
+/// How far an average may be off and still be said to match.
+const AVERAGE_NEAR: f64 = 0.05;
 
 /// The one calibration verdict.
 ///
@@ -559,8 +591,8 @@ fn pick_grouping(
 /// Decide the verdict from evidence alone.
 ///
 /// Inputs: `n` graded calls, the CORP miscalibration and its noise floor, the
-/// discrimination, the e-value, and — for *direction only* — the confidence gap
-/// and directional bias.
+/// discrimination (`None` where a lack of it would say nothing), the e-value, and — for
+/// *direction only* — the confidence gap and directional bias.
 #[allow(clippy::too_many_arguments)]
 pub fn verdict_from(
     n: usize,
@@ -686,9 +718,11 @@ pub struct ResolutionDiscipline {
     /// test run the hook saw next.
     pub auto_pinned: usize,
     /// Standardized gap (ASMD) between those two boldness profiles — the
-    /// missing-not-at-random diagnostic. `> 0.1` ⇒ your open and graded calls differ
-    /// enough that the split is unlikely to be random. `None` below two per side.
+    /// missing-not-at-random diagnostic, an effect size. `None` below two per side.
     pub boldness_asmd: Option<f64>,
+    /// Whether that gap is worth telling: above 0.1, and above what a chance split of so many calls
+    /// shows ([`SELECTION_ASMD_FLAG`]).
+    pub boldness_differs: bool,
 }
 
 /// Selective-prediction summary: how your error falls when you act only on your
@@ -1271,14 +1305,15 @@ impl ReportData {
                     .iter()
                     .filter(|c| crate::evidence::came_due(c, today))
                     .count();
-                let resolved_probs: Vec<f64> = resolved_claims
-                    .iter()
-                    .filter_map(|c| c.current_prob())
-                    .collect();
-                let open_probs: Vec<f64> = open_claims
-                    .iter()
-                    .filter_map(|c| c.current_prob())
-                    .collect();
+                // Of the first forecast, the one that is scored: a claim revised to 0.99 just before
+                // its answer is no bolder a call.
+                let boldness = |claims: &[&crate::model::Claim]| -> Vec<f64> {
+                    let first = claims.iter().filter_map(|c| c.first_prob());
+                    first.map(|p| p.max(1.0 - p)).collect()
+                };
+                let (graded, ungraded) = (boldness(&resolved_claims), boldness(&open_claims));
+                let boldness_asmd = scoring::asmd(&graded, &ungraded);
+                let chance = 2.0 * (1.0 / graded.len() as f64 + 1.0 / ungraded.len() as f64).sqrt();
                 ResolutionDiscipline {
                     resolution_rate: resolved_claims.len() as f64 / total as f64,
                     resolved: resolved_claims.len(),
@@ -1299,9 +1334,11 @@ impl ReportData {
                                     == Some(crate::model::ResolvedBy::Auto)
                         })
                         .count(),
-                    resolved_boldness: scoring::mean_boldness(&resolved_probs),
-                    open_boldness: scoring::mean_boldness(&open_probs),
-                    boldness_asmd: scoring::asmd(&resolved_probs, &open_probs),
+                    resolved_boldness: scoring::mean_boldness(&graded),
+                    open_boldness: scoring::mean_boldness(&ungraded),
+                    boldness_asmd,
+                    boldness_differs: boldness_asmd
+                        .is_some_and(|x| x > SELECTION_ASMD_FLAG.max(chance)),
                 }
             })
         };
@@ -1316,11 +1353,26 @@ impl ReportData {
         };
         let by_kind_len_zero = by_kind_len == 0;
 
+        // Calls that sort nothing are a finding only where some order would have shown. Not where all
+        // came out the same way, and not where one record in twenty of a forecaster whose numbers
+        // are right has none either. A single level said again and again has none to show, and that
+        // is the finding.
+        let auc = scoring::auc(&samples);
+        let order_would_show = || {
+            auc.is_some()
+                && (distinct_forecasts < 2
+                    || scoring::no_order_rate(&samples, MCB_NULL_DRAWS, MCB_NULL_SEED)
+                        .is_some_and(|r| r <= 0.05))
+        };
+        let dsc = corp
+            .as_ref()
+            .map(|c| c.dsc)
+            .filter(|d| d.abs() >= DSC_UNINFORMATIVE || order_would_show());
         let verdict = verdict_from(
             chrono_samples.len(),
             corp.as_ref().map(|c| c.mcb),
             mcb_null_q95,
-            corp.as_ref().map(|c| c.dsc),
+            dsc,
             eprocess,
             over.map(|o| o.gap),
             scoring::directional_bias(&samples),
@@ -1363,7 +1415,7 @@ impl ReportData {
             reliability: decomp.map(|d| d.reliability),
             resolution: decomp.map(|d| d.resolution),
             uncertainty: decomp.map(|d| d.uncertainty),
-            auc: scoring::auc(&samples),
+            auc,
             confidence_gap: over.map(|o| o.gap),
             mean_confidence: over.map(|o| o.mean_confidence),
             accuracy: over.map(|o| o.accuracy),
@@ -1483,26 +1535,28 @@ fn signed(x: f64) -> String {
     }
 }
 
-fn gap_gloss(gap: f64, v: Verdict) -> String {
-    let direction = if gap > 0.05 {
+fn gap_gloss(gap: f64, v: Verdict, proven: bool) -> String {
+    let direction = if gap > AVERAGE_NEAR {
         "bolder than you are right"
-    } else if gap < -0.05 {
+    } else if gap < -AVERAGE_NEAR {
         "less sure than you turn out to be"
     } else {
         "boldness and accuracy match on average"
     };
     if v.is_miscalibrated() {
         match () {
-            _ if gap > 0.05 => format!("OVERCONFIDENT — {direction}"),
-            _ if gap < -0.05 => format!("UNDERCONFIDENT — {direction}"),
+            _ if gap > AVERAGE_NEAR => format!("OVERCONFIDENT — {direction}"),
+            _ if gap < -AVERAGE_NEAR => format!("UNDERCONFIDENT — {direction}"),
             _ => format!("{direction} (the errors cancel here — see the verdict above)"),
         }
-    } else if v == Verdict::InsufficientData && gap.abs() > 0.05 {
+    } else if v == Verdict::InsufficientData && gap.abs() > AVERAGE_NEAR {
         format!(
             "{direction}; whether that is more than luck is not tested yet — see the verdict above"
         )
-    } else if gap.abs() > 0.05 {
-        format!("{direction}, but not by more than luck could manage at this sample size — see the verdict above")
+    } else if gap.abs() > AVERAGE_NEAR && proven {
+        format!("{direction}, by more than luck — see \"Is it real?\" below")
+    } else if gap.abs() > AVERAGE_NEAR {
+        format!("{direction}, which is not shown to be more than luck — see the verdict above")
     } else {
         format!("{direction} (an average: errors in opposite directions cancel here)")
     }
@@ -1616,7 +1670,7 @@ pub fn render_data(d: &ReportData) -> String {
         if let (Some(rb), Some(ob), Some(asmd)) =
             (rd.resolved_boldness, rd.open_boldness, rd.boldness_asmd)
         {
-            if asmd > SELECTION_ASMD_FLAG {
+            if rd.boldness_differs {
                 let (dir, caveat) = if ob > rb {
                     (
                         "BOLDER",
@@ -1637,7 +1691,7 @@ pub fn render_data(d: &ReportData) -> String {
     }
 
     // Binary section -------------------------------------------------------
-    if d.resolved_binary > 0 {
+    if d.resolved_binary > 0 || d.verdict == Verdict::Withheld {
         // The verdict, first, before any number it is derived from — one line, the
         // same line every other surface prints.
         let _ = writeln!(
@@ -1647,6 +1701,15 @@ pub fn render_data(d: &ReportData) -> String {
         );
         if let Some(note) = sensitivity_note(d) {
             let _ = writeln!(out, "                   {note}.");
+        }
+        if d.verdict == Verdict::NoEvidenceOfMiscalibration {
+            if let Some((row, e, way)) = worst_group(d) {
+                let _ = writeln!(
+                    out,
+                    "                   But one group is off: '{}' is really {way} (e={e:.0}, see the table below).",
+                    untrusted::tag(&row.tag)
+                );
+            }
         }
         if d.verdict == Verdict::InsufficientData {
             if let Some(note) = pending_due_note(d) {
@@ -1811,10 +1874,14 @@ pub fn render_data(d: &ReportData) -> String {
                 }
                 let dsc_note = if unc.abs() < 1e-12 {
                     "   — n/a: every call resolved the same way, so there is nothing to sort"
-                } else if dsc.abs() < 1e-9 {
+                } else if dsc.abs() >= DSC_UNINFORMATIVE {
+                    ""
+                } else if d.verdict == Verdict::CalibratedButUninformative
+                    || d.distinct_forecasts < 2
+                {
                     "   — your confidence carries NO information about which calls come true"
                 } else {
-                    ""
+                    "   — no order here, but calls like these often show none by chance"
                 };
                 let _ = writeln!(
                 out,
@@ -1829,7 +1896,12 @@ pub fn render_data(d: &ReportData) -> String {
 
             match d.auc {
                 Some(a) => {
-                    let _ = writeln!(out, "\n  Discrimination   AUC {a:.3}   (0.5 = can't tell true from false · 1.0 = perfect)");
+                    let scale = if d.resolved_binary < VERDICT_MIN_N {
+                        "too few calls to read anything from it"
+                    } else {
+                        "0.5 = can't tell true from false · 1.0 = perfect"
+                    };
+                    let _ = writeln!(out, "\n  Discrimination   AUC {a:.3}   ({scale})");
                 }
                 None => {
                     let _ = writeln!(
@@ -1850,7 +1922,11 @@ pub fn render_data(d: &ReportData) -> String {
                     out,
                     "\n  Confidence gap   {}   {}",
                     signed(gap),
-                    gap_gloss(gap, d.verdict)
+                    gap_gloss(
+                        gap,
+                        d.verdict,
+                        d.eprocess.is_some_and(|e| e >= EVIDENCE_ALARM)
+                    )
                 );
                 let _ = writeln!(
                     out,
@@ -1895,11 +1971,11 @@ pub fn render_data(d: &ReportData) -> String {
                     } else if sel.risk_full < 0.005 {
                         "no misses to separate"
                     } else if sel.risk_half < sel.risk_full - 0.05 {
-                        "your confidence ranks your calls — trust the bold ones"
+                        "your surer calls go wrong less often"
                     } else if sel.risk_half > sel.risk_full + 0.05 {
                         "INVERTED — your most-confident calls are your worst"
                     } else {
-                        "confidence barely separates winners from losers"
+                        "your surer calls go wrong about as often as the rest"
                     };
                     let _ = writeln!(
                     out,
@@ -2212,23 +2288,7 @@ pub fn render_data(d: &ReportData) -> String {
                 // the worst kind that clears the evidence bar is *genuinely* miscalibrated
                 // — not the small-subgroup fluke that derails a raw worst-group gap. Stay
                 // silent otherwise; the overall "Is it real?" line already covers that.
-                // Searching K subgroups for the worst one is K tests, not one. Ville
-                // plus a union bound says a single row has to clear
-                // `EVIDENCE_ALARM × K` before it is a finding; below that the
-                // per-kind numbers are descriptive only, and are labelled as such.
-                let k_threshold = d.kind_alarm_threshold.unwrap_or(EVIDENCE_ALARM);
-                if let Some((t, e)) = d
-                    .by_kind
-                    .iter()
-                    .filter_map(|t| t.eprocess.map(|e| (t, e)))
-                    .filter(|&(_, e)| e >= k_threshold)
-                    .max_by(|a, b| a.1.total_cmp(&b.1))
-                {
-                    let dir = match t.confidence_gap {
-                        Some(g) if g > 0.0 => "overconfident",
-                        Some(_) => "underconfident",
-                        None => "miscalibrated",
-                    };
+                if let Some((t, e, dir)) = worst_group(d) {
                     let _ = writeln!(
                         out,
                         "    → '{}' is really {dir} (e={:.0}) — trust your '{}' calls least.",
@@ -2278,7 +2338,11 @@ pub fn render_data(d: &ReportData) -> String {
     }
 
     // Numeric section ------------------------------------------------------
-    if let Some(num) = &d.numeric {
+    if let Some(num) = d
+        .numeric
+        .as_ref()
+        .filter(|_| d.verdict != Verdict::Withheld)
+    {
         let _ = writeln!(
             out,
             "\n  Numeric forecasts   {} resolved interval(s)",
@@ -2295,9 +2359,9 @@ pub fn render_data(d: &ReportData) -> String {
         let _ = writeln!(out, "    mean interval width  {:.3}", num.mean_width);
         let _ = writeln!(
             out,
-            "    coverage             {:.0}% actual  vs  {:.0}% intended   ({:+.0} pts)",
-            num.empirical_coverage * 100.0,
-            num.nominal_coverage * 100.0,
+            "    coverage             {} actual  vs  {} intended   ({:+.0} pts)",
+            pct(num.empirical_coverage),
+            pct(num.nominal_coverage),
             num.coverage_gap * 100.0
         );
         let line = if num.coverage_gap < -0.05 {
@@ -2453,8 +2517,19 @@ fn pending_due_note(d: &ReportData) -> Option<String> {
     ))
 }
 
+/// What the page rests on: the answered calls, and the number ranges where there are any.
+fn graded_words(d: &ReportData) -> String {
+    match (d.resolved_binary, d.resolved_numeric) {
+        (n, 0) => format!("{n} resolved prediction(s)"),
+        (0, m) => format!("{m} resolved number range(s)"),
+        (n, m) => format!("{n} resolved prediction(s) and {m} number range(s)"),
+    }
+}
+
 fn plain_summary(d: &ReportData) -> PlainSummary {
     let n = d.resolved_binary;
+    // The one group that is proven off, said wherever the calls taken together prove nothing.
+    let group = worst_group(d).map(|(row, e, way)| (untrusted::tag(&row.tag), e, way));
     let mut insights: Vec<Insight> = Vec::new();
 
     // — Honest sample? (resolution discipline) —
@@ -2501,13 +2576,11 @@ fn plain_summary(d: &ReportData) -> PlainSummary {
         if rd.overdue > 0 {
             a.push_str(&format!(" Watch out: {} of those are past their due date — resolve them, or these scores quietly flatter you.", rd.overdue));
         }
-        if let (Some(rb), Some(ob), Some(asmd)) =
-            (rd.resolved_boldness, rd.open_boldness, rd.boldness_asmd)
-        {
-            if asmd > SELECTION_ASMD_FLAG {
+        if let (Some(rb), Some(ob)) = (rd.resolved_boldness, rd.open_boldness) {
+            if rd.boldness_differs {
                 let dir = if ob > rb { "bolder" } else { "more cautious" };
                 a.push_str(&format!(
-                    " And the calls you left open are {dir} than the ones you graded, so the split isn't random."
+                    " And the calls you left open are {dir} than the ones you graded, by more than chance, so the numbers below may not speak for all your calls."
                 ));
             }
         }
@@ -2534,6 +2607,9 @@ fn plain_summary(d: &ReportData) -> PlainSummary {
         Verdict::BiasedNo => ("Leans no".into(), "under"),
         Verdict::CalibratedButUninformative => ("Uninformative".into(), "uninformative"),
         Verdict::MiscalibratedBothWays => ("Miscalibrated".into(), "both"),
+        Verdict::NoEvidenceOfMiscalibration if group.is_some() => {
+            ("Off in one group".into(), "unknown")
+        }
         // A quiet test that would miss most 30% errors is not a green light: the badge
         // and card showed "No miscalibration found" in green at a sensitivity of 4%.
         Verdict::NoEvidenceOfMiscalibration
@@ -2557,10 +2633,12 @@ fn plain_summary(d: &ReportData) -> PlainSummary {
             Verdict::Underconfident => "You UNDERSELL yourself — reality rewards you more than you claim, so when you feel fairly sure you can trust it more.",
             Verdict::BiasedYes => "You lean toward YES — you say things will happen more often than they do.",
             Verdict::BiasedNo => "You lean toward NO — you say things won't happen more often than turns out to be true.",
-            Verdict::CalibratedButUninformative => "Your confidence does not separate the calls that come true from the ones that don't — after correcting for level, every forecast you make carries the same information. That is the thing to fix first; how high or low you pitch the numbers barely matters until the ranking works.",
+            Verdict::CalibratedButUninformative if right_on_average(d) => "Your confidence does not separate the calls that come true from the ones that don't — after correcting for level, every forecast you make carries the same information. That is the thing to fix first; how high or low you pitch the numbers barely matters until the ranking works.",
+            Verdict::CalibratedButUninformative => "Your confidence does not separate the calls that come true from the ones that don't — after correcting for level, every forecast you make carries the same information. That is the thing to fix first.",
             Verdict::InsufficientData => "Too few graded calls to say whether that's luck or judgement.",
             Verdict::Withheld => "No reading is given. More than one in ten of the settled calls were voided, and the ones that get voided are the ones that went badly, so these numbers describe a record that has been tidied. Resolve a call when it answers, even when it went against you; a void is for a question that stopped making sense.",
             Verdict::MiscalibratedBothWays => "Your errors run BOTH ways — too sure at one end of your range and not sure enough at the other. They cancel in the average, so there is no single direction to shade: look at the reliability diagram to see where each half goes wrong.",
+            Verdict::NoEvidenceOfMiscalibration if group.is_some() => "Over all of them together no error is proven, but one group is off: see below.",
             Verdict::NoEvidenceOfMiscalibration if signs_short_of_proof(d) => "There are signs that your confidence is off, and no proof yet: see below whether this is real.",
             Verdict::NoEvidenceOfMiscalibration => "Nothing in the record shows your confidence is off. That is not the same as proof it's right — the test can miss patterns, and a small record hides a lot.",
         };
@@ -2582,21 +2660,25 @@ fn plain_summary(d: &ReportData) -> PlainSummary {
     let disc = match d.auc {
         None => "Everything you've logged so far turned out the same way, so there's nothing to sort yet.".to_string(),
         Some(_) if n < VERDICT_MIN_N => format!("Can't tell from {n} call(s) yet — sorting your good calls from your bad ones needs more answers before it means anything."),
-        Some(a) if a >= 0.70 => "Yes — the calls you're more confident about come true noticeably more often than the ones you're unsure of.".to_string(),
+        Some(a) if a >= 0.70 => "Yes — what you call likely comes true noticeably more often than what you call unlikely.".to_string(),
         Some(a) if a >= 0.55 => "Somewhat — your confidence points the right way, but not sharply.".to_string(),
         Some(_) => "Not really — your confidence isn't tracking which calls actually come true. Of everything here, that's the one most worth fixing.".to_string(),
     };
-    insights.push(Insight {
-        label: "Can you tell your right calls from your wrong ones?",
-        answer: disc,
-        jargon: "discrimination (AUC)",
-    });
+    if n > 0 {
+        insights.push(Insight {
+            label: "Can you tell your right calls from your wrong ones?",
+            answer: disc,
+            jargon: "discrimination (AUC)",
+        });
+    }
 
     // — Evidence (is the pattern real?) —
     if let Some(e) = d.eprocess {
         let en = d.evidence_n;
         let ev = if e >= EVIDENCE_ALARM {
             "Yes, it's real. Even though you check this every session, the pattern above is statistically solid — you can act on it.".to_string()
+        } else if let Some((tag, e, way)) = &group {
+            format!("For one group, yes: your '{tag}' calls are {way} (e-value {e:.0}, counted against the number of groups searched). For all your calls together it is not proven.")
         } else if en < VERDICT_MIN_N {
             format!(
                 "Not yet answerable. Only {en} of your calls are in the test, and about {} more are needed before it can say anything either way.{}",
@@ -2625,12 +2707,16 @@ fn plain_summary(d: &ReportData) -> PlainSummary {
                 )
             })
             .unwrap_or_default();
-        let quality = if b < 0.10 {
+        let quality = if n < VERDICT_MIN_N {
+            "Too few calls to judge it by."
+        } else if b < 0.10 {
             "That's sharp."
         } else if b < 0.25 {
             "Better than a coin flip."
-        } else {
+        } else if b <= 0.30 {
             "That's around coin-flip territory."
+        } else {
+            "Worse than a coin flip."
         };
         insights.push(Insight {
             label: "How good are your predictions overall?",
@@ -2682,8 +2768,11 @@ fn plain_summary(d: &ReportData) -> PlainSummary {
         "both" => actions.push(
             "Your errors cancel: shading everything one way will not help. Compare your high-confidence and low-confidence calls separately — the reliability diagram shows which end is wrong.".into(),
         ),
-        "uninformative" => actions.push(
+        "uninformative" if right_on_average(d) => actions.push(
             "Spread your probabilities out — right now they don't distinguish the calls that come true from the ones that don't.".into(),
+        ),
+        "uninformative" => actions.push(
+            "Give a high number only where something sets the call apart — right now your surer calls come true no more often than the rest.".into(),
         ),
         "good" if n >= VERDICT_CONFIDENT_N => actions
             .push("Nothing here needs correcting — keep logging so it stays that way.".into()),
@@ -2691,6 +2780,11 @@ fn plain_summary(d: &ReportData) -> PlainSummary {
             "Nothing is demonstrably off yet. Keep logging: absence of evidence at this sample size is not evidence of calibration.".into(),
         ),
         _ => {}
+    }
+    if let Some((tag, _, way)) = &group {
+        actions.push(format!(
+            "Trust your '{tag}' calls least: there you are {way}, and that is proven."
+        ));
     }
     let earned = d.eprocess.is_some_and(|e| e >= RECAL_MIN_E)
         && d.recalibration
@@ -2709,9 +2803,15 @@ fn plain_summary(d: &ReportData) -> PlainSummary {
             ));
         }
     }
-    if n < VERDICT_MIN_N {
+    let judged = if n > 0 { n } else { d.resolved_numeric };
+    if judged < VERDICT_MIN_N {
+        let what = if n > 0 {
+            "prediction(s)"
+        } else {
+            "number range(s)"
+        };
         actions.push(format!(
-            "Don't over-read {n} prediction(s) — keep logging and the picture sharpens."
+            "Don't over-read {judged} {what} — keep logging and the picture sharpens."
         ));
     }
     actions.push("Before a costly or irreversible call, run `ana decide` to turn your confidence into a clear proceed / verify / abstain.".into());
@@ -2731,14 +2831,21 @@ fn plain_summary(d: &ReportData) -> PlainSummary {
         Verdict::BiasedNo => {
             "You lean toward no — you predict things don't happen more than holds up.".to_string()
         }
-        Verdict::CalibratedButUninformative => {
+        Verdict::CalibratedButUninformative if right_on_average(d) => {
             "Right on average, but your confidence doesn't separate the good calls from the bad."
                 .to_string()
+        }
+        Verdict::CalibratedButUninformative => {
+            "Your confidence doesn't separate the good calls from the bad.".to_string()
         }
         Verdict::MiscalibratedBothWays => {
             "Miscalibrated in both directions at once — the errors cancel in the average."
                 .to_string()
         }
+        Verdict::NoEvidenceOfMiscalibration if group.is_some() => format!(
+            "Your '{}' calls are really off. Over all your calls together nothing is proven.",
+            group.as_ref().map_or("", |g| g.0.as_str())
+        ),
         Verdict::NoEvidenceOfMiscalibration
             if n >= VERDICT_CONFIDENT_N
                 && mcb_ratio(d).is_some_and(|r| r >= MCB_RATIO_NOTABLE) =>
@@ -2759,6 +2866,9 @@ fn plain_summary(d: &ReportData) -> PlainSummary {
             "Nothing shows your confidence is off — but this is still a small record.{}",
             sensitivity_note(d).map(|s| format!(" {s}.")).unwrap_or_default()
         ),
+        Verdict::InsufficientData if n == 0 && d.resolved_numeric > 0 => {
+            "No yes/no call is graded yet, so your confidence cannot be read. Your number ranges can: see below.".to_string()
+        }
         Verdict::InsufficientData => format!(
             "Too few resolved calls to read your calibration yet.{}",
             pending_due_note(d).map(|s| format!(" {s}.")).unwrap_or_default()
@@ -2766,6 +2876,7 @@ fn plain_summary(d: &ReportData) -> PlainSummary {
     };
     let evidence_tag = match d.eprocess {
         _ if d.verdict == Verdict::Withheld => "verdict withheld",
+        _ if n == 0 && d.resolved_numeric > 0 => "number ranges only",
         Some(e) if e >= EVIDENCE_ALARM => "evidence: solid",
         Some(e) if e >= RECAL_MIN_E => "evidence: suggestive",
         _ if d.evidence_n < VERDICT_MIN_N => "evidence: too few to tell",
@@ -2773,7 +2884,7 @@ fn plain_summary(d: &ReportData) -> PlainSummary {
     };
     let footer = format!(
         "{} resolved · {} · offline & local — nothing left your machine",
-        d.resolved_binary, evidence_tag
+        d.resolved, evidence_tag
     );
 
     PlainSummary {
@@ -2830,7 +2941,9 @@ fn mood(d: &ReportData) -> Mood {
     // Whether something is off, for sure or by the signs. An error can be proven and still so small
     // that it rounds to nothing: 3 points at 2,400 calls were "NOTHING OFF YET, calibration
     // 100/100, miscalibrated both ways".
+    let group_off = worst_group(d).is_some();
     let off = signs_short_of_proof(d)
+        || group_off
         || !matches!(
             d.verdict,
             Verdict::NoEvidenceOfMiscalibration | Verdict::CalibratedButUninformative
@@ -2842,6 +2955,9 @@ fn mood(d: &ReportData) -> Mood {
         excess.map(|e| best.min((100.0 * (1.0 - (e / MOOD_WORST_EXCESS).min(1.0))).round()) as u32)
     };
     let dir = match d.verdict {
+        Verdict::InsufficientData if d.resolved_binary == 0 && d.resolved_numeric > 0 => {
+            "no yes/no call graded yet"
+        }
         Verdict::InsufficientData => "not enough graded calls to judge yet",
         Verdict::Withheld => "verdict withheld — more than one in ten settled calls were voided",
         Verdict::Overconfident => "overconfident — you oversell",
@@ -2849,6 +2965,7 @@ fn mood(d: &ReportData) -> Mood {
         Verdict::BiasedYes => "leans yes — you over-predict that things happen",
         Verdict::BiasedNo => "leans no — you over-predict that things don't",
         Verdict::CalibratedButUninformative => "your confidence sorts nothing — fix that first",
+        Verdict::NoEvidenceOfMiscalibration if group_off => "one group of calls is off for sure",
         Verdict::NoEvidenceOfMiscalibration => "no miscalibration found",
         Verdict::MiscalibratedBothWays => {
             "miscalibrated both ways — the errors cancel in the average"
@@ -2898,6 +3015,7 @@ fn mood(d: &ReportData) -> Mood {
     // grade it has not earned, so below even odds of catching one it is not printed.
     let blind = d.sensitivity.is_some_and(|r| r < 0.5);
     let gloss = match score {
+        Some(_) if blind && group_off => dir.to_string(),
         Some(_) if blind => {
             format!("{dir}, but at this record the test would miss most errors of 30%")
         }
@@ -2951,11 +3069,7 @@ pub fn render_plain(
 
     let s = plain_summary(&d);
     let _ = writeln!(out, "\n{}", s.headline);
-    let _ = writeln!(
-        out,
-        "Based on {} resolved prediction(s).",
-        d.resolved_binary
-    );
+    let _ = writeln!(out, "Based on {}.", graded_words(&d));
     if !d.so_far.is_empty() && d.verdict != Verdict::Withheld {
         let calls: Vec<String> = d
             .so_far
@@ -3377,7 +3491,8 @@ pub fn render_html(
             ));
             // Brier headline stat + gauge. The design's scale: gauge_pos = 50 + gap·100
             // (so a −0.17 gap sits at 33, left of the calibrated centre).
-            if let Some(brier) = d.brier {
+            // Under a withheld verdict no score is shown, and no gauge.
+            if let Some(brier) = d.brier.filter(|_| d.verdict != Verdict::Withheld) {
                 b.push_str(&format!(
                     "      <div>\n        <div class=\"stat-label\">Brier score</div>\n        <div class=\"brier\">\n          <span class=\"brier-num\">{brier:.2}</span>\n          <span class=\"brier-caption\">forecasting golf score — 0 perfect, 0.25 coin-flip, lower better</span>\n        </div>\n"
                 ));
@@ -3455,12 +3570,24 @@ pub fn render_badge_svg(
         "good" => "#2e7d32",
         _ => "#757575",
     };
+    // A badge is shown to others: under a withheld verdict it gives no score and sets no gauge.
+    let read = d.verdict != Verdict::Withheld;
     let brier = d
         .brier
+        .filter(|_| read)
         .map(|b| format!("{b:.2}"))
         .unwrap_or_else(|| "—".into());
     let pos = (50.0 + d.confidence_gap.unwrap_or(0.0) * 100.0).clamp(3.0, 97.0);
     let gauge_x = 28.0 + 344.0 * pos / 100.0;
+    let marker = if read {
+        format!(
+            r##"
+  <line class="mark" x1="{gauge_x:.1}" y1="57" x2="{gauge_x:.1}" y2="75" stroke="{accent}" stroke-width="2" stroke-linecap="round"></line>
+  <circle class="dot" cx="{gauge_x:.1}" cy="66" r="5" fill="{accent}" stroke="#fbfaf6" stroke-width="3"></circle>"##
+        )
+    } else {
+        String::new()
+    };
     let v = esc(&verdict_word);
     format!(
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="100" viewBox="0 0 400 100" role="img" aria-label="Anamnesis calibration: {v}, Brier {brier}">
@@ -3475,9 +3602,7 @@ pub fn render_badge_svg(
   <text class="brier" x="372" y="45" text-anchor="end" fill="#1d1b16" font-family="system-ui,-apple-system,&#39;Segoe UI&#39;,Roboto,sans-serif" font-size="26" font-weight="600" letter-spacing="-1">{brier}</text>
 
   <line class="track" x1="28" y1="66" x2="372" y2="66" stroke="#e2ddd2" stroke-width="2" stroke-linecap="round"></line>
-  <line class="center" x1="200" y1="59" x2="200" y2="73" stroke="#a39e93" stroke-width="1"></line>
-  <line class="mark" x1="{gauge_x:.1}" y1="57" x2="{gauge_x:.1}" y2="75" stroke="{accent}" stroke-width="2" stroke-linecap="round"></line>
-  <circle class="dot" cx="{gauge_x:.1}" cy="66" r="5" fill="{accent}" stroke="#fbfaf6" stroke-width="3"></circle>
+  <line class="center" x1="200" y1="59" x2="200" y2="73" stroke="#a39e93" stroke-width="1"></line>{marker}
 
   <text class="foot" x="28" y="90" fill="#75716a" font-family="system-ui,-apple-system,&#39;Segoe UI&#39;,Roboto,sans-serif" font-size="11" letter-spacing="0.3">anamnesis · calibration · offline &amp; local</text>
 </svg>
@@ -3602,8 +3727,8 @@ mod tests {
         page.split_whitespace().collect::<Vec<_>>().join(" ")
     }
 
-    /// The rich report said "trust the bold ones" of six calls, and the plain one of the same six
-    /// that it could not tell.
+    /// The rich report judged the order of six calls, and the plain one said of the same six that it
+    /// could not tell.
     #[test]
     fn no_view_judges_the_order_of_fewer_than_twenty_calls() {
         for (n, judged) in [(6, false), (12, false), (19, false), (20, true)] {
@@ -3611,7 +3736,7 @@ mod tests {
             let ledger = rows(&[(0.9, sure, sure), (0.6, n - sure, 0)]);
             let rich = render(&ledger, None, 10, td());
             assert!(rich.contains("surest half 0%"), "{n}: {rich}");
-            assert_eq!(rich.contains("trust the bold ones"), judged, "{n}: {rich}");
+            assert_eq!(rich.contains("go wrong less often"), judged, "{n}: {rich}");
             let plain = plain_line(&ledger);
             assert_eq!(plain.contains("Can't tell from"), !judged, "{n}: {plain}");
             assert_eq!(plain.contains("Don't over-read"), !judged, "{n}: {plain}");
@@ -3657,6 +3782,258 @@ mod tests {
             assert!(quiet.contains(said), "{said}: {quiet}");
         }
         assert!(quiet.contains("[DIALED IN] calibration 100/100"), "{quiet}");
+    }
+
+    /// Where everything came true there was nothing to tell apart, and the discrimination is zero
+    /// whatever was said. An agent whose first twenty test runs all passed was told that its
+    /// confidence sorts nothing, and to spread its numbers out.
+    #[test]
+    fn a_record_in_which_all_came_true_is_not_said_to_lack_order() {
+        for ledger in [
+            rows(&[(0.9, 15, 15), (0.95, 15, 15)]),
+            rows(&[(0.6, 25, 25), (0.8, 25, 25), (0.95, 25, 25)]),
+            rows(&[(0.9, 25, 25)]),
+            rows(&[(0.1, 15, 0), (0.05, 15, 0)]),
+        ] {
+            let d = ReportData::compute(&ledger, None, 10, td());
+            assert_ne!(d.verdict, Verdict::CalibratedButUninformative);
+            let page = plain_line(&ledger);
+            assert!(!page.contains("doesn't separate"), "{page}");
+            assert!(!page.contains("Spread your probabilities"), "{page}");
+        }
+    }
+
+    /// Calls at 0.9 and at 0.95 come out the wrong way round in one honest record of 50 out of five.
+    /// That is no finding. It is one where the same calls would have shown an order.
+    #[test]
+    fn a_missing_order_is_a_finding_only_where_one_would_have_shown() {
+        let of = |r: &[(f64, usize, usize)]| ReportData::compute(&rows(r), None, 10, td()).verdict;
+        let by_chance = of(&[(0.9, 25, 23), (0.95, 25, 22)]);
+        assert_eq!(by_chance, Verdict::NoEvidenceOfMiscalibration);
+        for shown in [
+            [(0.6, 100, 90), (0.9, 100, 70)],
+            [(0.9, 50, 25), (0.6, 50, 50)],
+        ] {
+            assert_eq!(of(&shown), Verdict::CalibratedButUninformative);
+        }
+    }
+
+    /// Calls at 90% and 70% that came true half the time, whichever they were: "right on average",
+    /// it said, and "not by more than luck could manage", over an e-value of 10^9.
+    #[test]
+    fn the_average_is_called_right_only_where_it_is() {
+        let off = rows(&[(0.7, 100, 52), (0.9, 100, 50)]);
+        let even = rows(&[(0.9, 50, 25), (0.6, 50, 50)]);
+        // As many true as said, and every call wrong.
+        let upside_down = rows(&[(0.8, 50, 0), (0.2, 50, 50)]);
+        for (ledger, right) in [(&off, false), (&even, true), (&upside_down, false)] {
+            let d = ReportData::compute(ledger, None, 10, td());
+            assert_eq!(d.verdict, Verdict::CalibratedButUninformative);
+            assert!(d.eprocess.unwrap() >= EVIDENCE_ALARM);
+            assert_eq!(right_on_average(&d), right);
+            let (rich, page) = (render(ledger, None, 10, td()), plain_line(ledger));
+            assert_eq!(page.contains("Right on average"), right, "{page}");
+            assert_eq!(page.contains("Spread your probabilities"), right, "{page}");
+            assert_eq!(page.contains("barely matters"), right, "{page}");
+            assert_eq!(rich.contains("by more than luck"), !right, "{rich}");
+        }
+    }
+
+    /// A quiet test does not show that luck did it.
+    #[test]
+    fn a_gap_that_is_not_proven_is_not_put_down_to_luck() {
+        let ledger = rows(&[(0.9, 60, 48)]);
+        let d = ReportData::compute(&ledger, None, 10, td());
+        assert_eq!(d.verdict, Verdict::NoEvidenceOfMiscalibration);
+        let rich = render(&ledger, None, 10, td());
+        assert!(!rich.contains("luck could manage"), "{rich}");
+        assert!(rich.contains("not shown to be more than luck"), "{rich}");
+    }
+
+    /// The gauge of order is one thing (does a high number come true more often than a low one) and
+    /// the surer half another (is a bold call right more often than a careful one). One page said
+    /// "barely separates winners from losers" and the other "noticeably more often" of one record.
+    #[test]
+    fn the_surer_half_is_described_and_not_recommended() {
+        let sorted = rows(&[
+            (0.95, 100, 75),
+            (0.6, 100, 50),
+            (0.4, 100, 50),
+            (0.05, 100, 25),
+        ]);
+        let flat = rows(&[
+            (0.9, 100, 80),
+            (0.8, 100, 80),
+            (0.2, 100, 20),
+            (0.1, 100, 20),
+        ]);
+        for (ledger, said) in [
+            (sorted, "your surer calls go wrong less often"),
+            (flat, "your surer calls go wrong about as often as the rest"),
+        ] {
+            let rich = render(&ledger, None, 10, td());
+            assert!(rich.contains(said), "{rich}");
+            assert!(!rich.contains("trust the bold ones"), "{rich}");
+            assert!(!rich.contains("barely separates"), "{rich}");
+        }
+    }
+
+    /// Two kinds of call right as often as said, and a third far too sure: proven for that one, not
+    /// for all together. Only the rich report and the session line named it.
+    #[test]
+    fn the_plain_page_names_a_group_that_is_proven_off() {
+        let record = |hits: usize| {
+            let mut ledger = rows(&[(0.8, 100, 82), (0.2, 100, 18), (0.8, 40, hits)]);
+            for c in &mut ledger.claims {
+                let kind = ["estimate", "compat", "launch"][c.id[5..].parse::<usize>().unwrap()];
+                c.tags = vec![format!("kind:{kind}")];
+            }
+            ledger
+        };
+        let ledger = record(20);
+        let d = ReportData::compute(&ledger, None, 10, td());
+        assert_eq!(d.verdict, Verdict::NoEvidenceOfMiscalibration);
+        assert_eq!(worst_group(&d).unwrap().0.tag, "launch");
+        let page = plain_line(&ledger);
+        assert!(
+            page.contains("Your 'launch' calls are really off."),
+            "{page}"
+        );
+        assert!(page.contains("'launch' calls are overconfident"), "{page}");
+        assert!(page.contains("Trust your 'launch' calls least"), "{page}");
+        for denied in [
+            "nothing here is demonstrably off",
+            "no proof yet",
+            "DIALED IN",
+        ] {
+            assert!(!page.contains(denied), "{denied}: {page}");
+        }
+        let badge = render_badge_svg(&ledger, None, 10, td());
+        assert!(badge.contains("Off in one group"), "{badge}");
+        assert_eq!(mood(&d).name, "CLOSE");
+        let rich = render(&ledger, None, 10, td());
+        assert!(rich.contains("But one group is off: 'launch'"), "{rich}");
+
+        // The worst of three groups is looked for, so an e-value of 20 proves nothing yet: it takes 60.
+        let d = ReportData::compute(&record(21), None, 10, td());
+        let row = d.by_kind.iter().find(|t| t.tag == "launch").unwrap();
+        let e = row.eprocess.unwrap();
+        assert!((20.0..60.0).contains(&e), "{e}");
+        assert!(worst_group(&d).is_none());
+    }
+
+    /// `ana report --plain --tag kind:estimate`: sixty ranges, and the page said that it was based on
+    /// nothing, that everything had turned out the same way, and not to over-read nothing.
+    #[test]
+    fn a_record_of_number_ranges_is_not_called_empty() {
+        let ranges = |n: usize| {
+            (0..n).map(|i| numeric(&format!("n{i}"), 0.0, 1.0, 0.8, (i % 2) as f64 * 5.0))
+        };
+        let page = |claims: Vec<Claim>| {
+            plain_line(&Ledger {
+                claims,
+                ..Default::default()
+            })
+        };
+        let alone = page(ranges(60).collect());
+        for said in [
+            "No yes/no call is graded yet",
+            "Based on 60 resolved number range(s).",
+            "60 resolved ·",
+        ] {
+            assert!(alone.contains(said), "{said}: {alone}");
+        }
+        for wrong in [
+            "Based on 0",
+            " 0 resolved",
+            "turned out the same way",
+            "over-read",
+            "too few",
+        ] {
+            assert!(!alone.contains(wrong), "{wrong}: {alone}");
+        }
+        let few = page(ranges(3).collect());
+        assert!(few.contains("Don't over-read 3 number range(s)"), "{few}");
+        let both = page(
+            rows(&[(0.9, 30, 27)])
+                .claims
+                .into_iter()
+                .chain(ranges(40))
+                .collect(),
+        );
+        let said = "Based on 30 resolved prediction(s) and 40 number range(s).";
+        assert!(
+            both.contains(said) && both.contains("70 resolved ·"),
+            "{both}"
+        );
+    }
+
+    /// One call at 5% that did not happen was "That's sharp.", and a Brier score of 0.81 "around
+    /// coin-flip territory".
+    #[test]
+    fn a_brier_score_is_judged_for_what_it_is() {
+        for (r, said) in [
+            (vec![(0.05, 1, 0)], "Too few calls to judge it by."),
+            (vec![(0.95, 19, 19)], "Too few calls to judge it by."),
+            (vec![(0.95, 20, 20)], "That's sharp."),
+            (vec![(0.5, 20, 10)], "That's around coin-flip territory."),
+            (vec![(0.9, 20, 0)], "Worse than a coin flip."),
+        ] {
+            let page = plain_line(&rows(&r));
+            assert!(page.contains(said), "{said}: {page}");
+        }
+        let rich = render(&rows(&[(0.9, 3, 3), (0.2, 3, 0)]), None, 10, td());
+        assert!(
+            rich.contains("AUC 1.000   (too few calls to read"),
+            "{rich}"
+        );
+    }
+
+    /// "Your ungraded calls are BOLDER than your graded ones (boldness 0.75 vs 0.73, ASMD 1.89)": the
+    /// difference was taken between the chances and not between the boldness, and any above 0.1 was
+    /// told, which two open calls beside twenty graded ones pass by chance nine times in ten.
+    #[test]
+    fn bolder_or_more_cautious_is_said_of_boldness_and_past_chance() {
+        let of = |graded: &[f64], n: usize, open: &[f64], m: usize, revised: Option<f64>| {
+            let claim = |id: String, prob: f64, answered: bool| {
+                let mut c = binary(&id, prob, true, &[]);
+                if !answered {
+                    c.resolution = None;
+                } else if let Some(later) = revised {
+                    c.forecasts.push(Forecast {
+                        prob: Some(later),
+                        ..c.forecasts[0].clone()
+                    });
+                }
+                c
+            };
+            let claims = (0..n)
+                .map(|i| claim(format!("g{i}"), graded[i % graded.len()], true))
+                .chain((0..m).map(|i| claim(format!("o{i}"), open[i % open.len()], false)))
+                .collect();
+            let ledger = Ledger {
+                claims,
+                ..Default::default()
+            };
+            let rich = render(&ledger, None, 10, td());
+            let page = plain_line(&ledger);
+            let told = rich.contains("than your graded ones");
+            assert_eq!(page.contains("than the ones you graded"), told, "{page}");
+            let careful = rich.contains("more CAUTIOUS than your graded ones");
+            assert_eq!(page.contains("are more cautious than the ones"), careful);
+            (told, careful)
+        };
+        let same_boldness = of(&[0.9, 0.8], 30, &[0.1, 0.2], 20, None);
+        assert_eq!(same_boldness, (false, false));
+        let by_chance = of(&[0.9, 0.8, 0.7, 0.6], 20, &[0.9, 0.7], 2, None);
+        assert_eq!(by_chance, (false, false));
+        // What is scored is the first forecast, so what is compared is that one too.
+        let made_bold_later = of(&[0.6, 0.65], 30, &[0.6, 0.65], 20, Some(0.99));
+        assert_eq!(made_bold_later, (false, false));
+        let left_open = of(&[0.9, 0.95], 40, &[0.55, 0.4], 20, None);
+        assert_eq!(left_open, (true, true));
+        let bold_left_open = of(&[0.55, 0.4], 40, &[0.9, 0.05], 20, None);
+        assert_eq!(bold_left_open, (true, false));
     }
 
     /// `n` calls at each of eleven levels, all five points too high. Over so many levels that makes
@@ -3793,6 +4170,50 @@ mod tests {
         assert!(!cat.gloss.contains("/100"), "{}", cat.gloss);
         let plain = render_plain(&ledger, None, 10, td());
         assert!(!plain.contains("/100"), "{plain}");
+    }
+
+    /// The badge is made to be shown to others. It read "Withheld · Brier 0.19", with the gauge set
+    /// beside it, and the rich report still judged the intervals.
+    #[test]
+    fn a_withheld_verdict_leaves_no_reading_on_any_page() {
+        let mut claims: Vec<Claim> = (0..40)
+            .map(|i| binary(&format!("c{i}"), 0.9, i % 5 != 0, &[]))
+            .chain((0..30).map(|i| numeric(&format!("n{i}"), 0.0, 1.0, 0.8, 5.0)))
+            .collect();
+        let of = |claims: &[Claim]| Ledger {
+            claims: claims.to_vec(),
+            ..Default::default()
+        };
+        let readings = |ledger: &Ledger| {
+            let badge = render_badge_svg(ledger, None, 10, td());
+            let card = render_html(ledger, None, 10, td());
+            let rich = render(ledger, None, 10, td());
+            [
+                badge.contains("Brier 0."),
+                badge.contains("class=\"mark\"") || badge.contains("class=\"dot\""),
+                card.contains("class=\"brier\"") || card.contains("class=\"gauge\""),
+                rich.contains("TOO NARROW") || rich.contains("interval score"),
+            ]
+        };
+        assert_eq!(readings(&of(&claims)), [true; 4]);
+        let intervals_only = claims.split_off(40);
+        for mut part in [[claims, intervals_only.clone()].concat(), intervals_only] {
+            for i in 0..20 {
+                let mut c = binary(&format!("v{i}"), 0.8, false, &[]);
+                c.resolution = None;
+                c.void = Some(crate::model::Void {
+                    at: now(),
+                    reason: "no longer asked".into(),
+                });
+                part.push(c);
+            }
+            let ledger = of(&part);
+            let d = ReportData::compute(&ledger, None, 10, td());
+            assert_eq!(d.verdict, Verdict::Withheld);
+            assert_eq!(readings(&ledger), [false; 4]);
+            let rich = render(&ledger, None, 10, td());
+            assert!(rich.contains("VERDICT          WITHHELD"), "{rich}");
+        }
     }
 
     #[test]
