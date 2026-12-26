@@ -173,8 +173,9 @@ not the same as knowing how sure to be (calibration).** The report shows both.
   the CLI/MCP, a fixed date in tests) for the **`ResolutionDiscipline`** selection-bias
   check — resolution rate, overdue count, and the boldness `asmd` of graded vs
   ungraded calls — rendered up top as the honesty caveat on every number below.
-  `worst_group` is the one search for a group proven off (`EVIDENCE_ALARM × K`); every view
-  and the hook ask it.
+  `worst_group` is the one search for a group proven off (`EVIDENCE_ALARM × K`), and
+  `ranges_proven_off` says it of the number ranges, of which the verdict does not speak;
+  every view and the hook ask both before they say that nothing is off.
 - [src/main.rs](src/main.rs) — clap CLI: `add/update/resolve/void/amend/list/show/report/decide/demo/import/where/hook/mcp`,
   global `--data` and `--json`. `decide --prob --stake` is the decision gate (below);
   `report --plain` (plain-English + cat), `--html` (offline card), `--badge` (README

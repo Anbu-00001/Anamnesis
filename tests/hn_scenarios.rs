@@ -2677,6 +2677,65 @@ fn a_ledger_with_an_impossible_probability_is_refused_by_name() {
 
 // ──────────────────────── text that came from somewhere else ────────────────────────
 
+/// The line that opens a session said "nothing shows otherwise" over number ranges that were proven too
+/// narrow, and gave the agent no word of them.
+#[test]
+fn a_session_opens_with_number_ranges_that_are_proven_off() {
+    let dir = workdir("rangeshook");
+    let ledger = dir.join("agent.json");
+    let claim = |id: String, forecast: serde_json::Value, answer: serde_json::Value| {
+        let mut resolution = answer;
+        resolution["at"] = "2025-06-02T00:00:00Z".into();
+        let mut forecast = forecast;
+        forecast["at"] = "2025-06-01T00:00:00Z".into();
+        let kind = if forecast["interval"].is_null() {
+            "binary"
+        } else {
+            "numeric"
+        };
+        serde_json::json!({
+            "id": id, "statement": "s", "created_at": "2025-06-01T00:00:00Z",
+            "resolve_by": "2025-06-02", "tags": ["who:claude"], "kind": kind,
+            "forecasts": [forecast], "resolution": resolution
+        })
+    };
+    let session = |calls: usize, narrow: usize| {
+        let calls = (0..calls).map(|i| {
+            // Said at 80% and at 20%, and right four times in five.
+            let (likely, right) = (i % 2 == 0, i % 10 > 1);
+            claim(
+                format!("b{i}"),
+                serde_json::json!({ "prob": if likely { 0.8 } else { 0.2 } }),
+                serde_json::json!({ "outcome": (likely == right).to_string() }),
+            )
+        });
+        let ranges = (0..narrow).map(|i| {
+            claim(
+                format!("n{i}"),
+                serde_json::json!({ "interval": {"low": 0.0, "high": 1.0, "level": 0.8} }),
+                serde_json::json!({ "value": if i % 2 == 0 { 0.5 } else { 1.2 } }),
+            )
+        });
+        let claims: Vec<_> = calls.chain(ranges).collect();
+        fs::write(&ledger, serde_json::json!({ "claims": claims }).to_string()).unwrap();
+        drive_hook("session-start", r#"{"session_id":"r"}"#, &ledger, &dir, &[])
+    };
+    let quiet = "nothing shows otherwise";
+    assert!(session(60, 0).contains(quiet));
+    for calls in [60, 0] {
+        let out = session(calls, 60);
+        assert!(!out.contains(quiet), "{out}");
+        assert!(
+            out.contains("your number ranges are TOO NARROW: they caught 50% of the values, and were meant to catch 80%"),
+            "{out}"
+        );
+        assert!(out.contains("times as wide"), "{out}");
+    }
+    // Two misses of three prove nothing, and an agent is not told so.
+    assert!(session(60, 3).contains(quiet));
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// A ledger is not only its owner's words. An import, another MCP client or a
 /// copied file put text there that nobody at this machine wrote, and the hooks and
 /// the MCP server read it straight into an agent's context. On 0.4.0 a statement

@@ -144,6 +144,13 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   67 of 100 random splits into 200 graded and 20 open calls, and it compared the probabilities, not
   how bold they are. It now compares the boldness of first forecasts, and speaks only past two
   standard errors (`boldness_differs` in the JSON).
+- **Number ranges were judged from a handful, and passed over where they were proven off.** Of honest
+  records of 5 to 20 ranges, six in ten were told "TOO NARROW" or "too WIDE" and the rest "Well
+  judged". The report now says so only where the evidence test on their coverage calls it real (in
+  none of 1,500 made-up honest records), and otherwise how it looks. And where they were proven too
+  narrow, the page above them read `DIALED IN` and "Nothing here needs correcting". Both reports,
+  the badge (`Number ranges off`), the cat and the line that opens a session now name them, with
+  the factor to widen them by.
 - The report said some things that the numbers beside them did not bear out: "right on average" of
   a record that was far off, "trust the bold ones" under OVERCONFIDENT, "not by more than luck could
   manage" where nothing had been shown of luck, "Based on 0 resolved" of a record of number ranges,

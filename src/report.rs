@@ -246,6 +246,64 @@ pub fn worst_group(d: &ReportData) -> Option<(&TagStat, f64, &'static str)> {
     Some((row, e, way))
 }
 
+/// How the number ranges miss, and the e-value of that. Whether a range holds the value is a call at
+/// the range's own level, so it is put to the same test as the yes/no calls. `None` where they catch
+/// about as many values as they were meant to. Of honest records of 5 to 20 ranges six in ten miss by
+/// more than five points, so without the e-value it says nothing.
+fn ranges_off(num: &NumericData) -> Option<(&'static str, f64)> {
+    let way = if num.coverage_gap < -AVERAGE_NEAR {
+        "TOO NARROW"
+    } else if num.coverage_gap > AVERAGE_NEAR {
+        "too WIDE"
+    } else {
+        return None;
+    };
+    Some((way, num.coverage_eprocess.unwrap_or(0.0)))
+}
+
+/// What to say of the ranges after "Your number ranges", in the words that the evidence allows.
+fn ranges_reading(num: &NumericData) -> String {
+    match ranges_off(num) {
+        None => "caught about as many values as they were meant to.".into(),
+        Some((way, e)) if e >= EVIDENCE_ALARM && num.coverage_gap < 0.0 => {
+            format!("are {way} — overconfident about numbers.")
+        }
+        Some((way, e)) if e >= EVIDENCE_ALARM => {
+            format!("are {way} — you could afford to be sharper.")
+        }
+        Some((way, e)) if e >= RECAL_MIN_E => {
+            format!("look {way}: there are signs of it, and no proof yet.")
+        }
+        Some((way, _)) => format!("look {way}, which is not shown to be more than luck."),
+    }
+}
+
+/// What to multiply the width of the number ranges by, once there is evidence for it: the gate from
+/// which the yes/no calls are corrected too, and only in the direction in which the ranges miss.
+fn ranges_factor(num: &NumericData) -> Option<f64> {
+    num.width_factor.filter(|m| {
+        (m - 1.0).abs() > 0.10
+            && (*m > 1.0) == (num.coverage_gap < 0.0)
+            && num.coverage_eprocess.is_some_and(|e| e >= RECAL_MIN_E)
+    })
+}
+
+/// The number ranges where they are proven off, and what to do about it. The verdict speaks of the
+/// yes/no calls alone, so every page and the hook ask here before they say that nothing is off.
+pub fn ranges_proven_off(d: &ReportData) -> Option<String> {
+    let num = d.numeric.as_ref();
+    let num = num.filter(|_| d.verdict != Verdict::Withheld)?;
+    let (way, _) = ranges_off(num).filter(|r| r.1 >= EVIDENCE_ALARM)?;
+    let resize = ranges_factor(num)
+        .map(|m| format!(" Make them about {m:.2} times as wide."))
+        .unwrap_or_default();
+    Some(format!(
+        "your number ranges are {way}: they caught {} of the values, and were meant to catch {}.{resize}",
+        pct(num.empirical_coverage),
+        pct(num.nominal_coverage)
+    ))
+}
+
 /// Whether both averages hold: as often right as sure, and as many calls true as said. Of calls that
 /// sort nothing the reports said "right on average" without looking.
 pub fn right_on_average(d: &ReportData) -> bool {
@@ -1711,6 +1769,14 @@ pub fn render_data(d: &ReportData) -> String {
                 );
             }
         }
+        if let Some(ranges) = ranges_proven_off(d) {
+            let link = if d.verdict == Verdict::NoEvidenceOfMiscalibration {
+                "But"
+            } else {
+                "And"
+            };
+            let _ = writeln!(out, "                   {link} {ranges}");
+        }
         if d.verdict == Verdict::InsufficientData {
             if let Some(note) = pending_due_note(d) {
                 let _ = writeln!(out, "                   {note}.");
@@ -2364,25 +2430,16 @@ pub fn render_data(d: &ReportData) -> String {
             pct(num.nominal_coverage),
             num.coverage_gap * 100.0
         );
-        let line = if num.coverage_gap < -0.05 {
-            "    Your intervals are TOO NARROW — overconfident about numbers, just like probabilities."
-        } else if num.coverage_gap > 0.05 {
-            "    Your intervals are too WIDE — you could afford to be sharper."
-        } else {
-            "    Your intervals are about the right width. Well judged."
-        };
-        let _ = writeln!(out, "{line}");
+        let _ = writeln!(out, "    Your intervals {}", ranges_reading(num));
         // The conformal width correction — gated on the coverage e-process finding
         // real evidence (mirrors the binary recalibration gate), so the agent is
         // never told to resize intervals on the strength of a couple of misses.
-        if let (Some(m), Some(e)) = (num.width_factor, num.coverage_eprocess) {
-            if e >= RECAL_MIN_E && (m - 1.0).abs() > 0.10 {
-                let verb = if m > 1.0 { "WIDEN" } else { "SHARPEN" };
-                let _ = writeln!(
-                    out,
-                    "    Recalibration: {verb} — multiply your interval half-widths by {m:.2} (coverage e={e:.0})."
-                );
-            }
+        if let (Some(m), Some(e)) = (ranges_factor(num), num.coverage_eprocess) {
+            let verb = if m > 1.0 { "WIDEN" } else { "SHARPEN" };
+            let _ = writeln!(
+                out,
+                "    Recalibration: {verb} — multiply your interval half-widths by {m:.2} (coverage e={e:.0})."
+            );
         }
     }
 
@@ -2528,8 +2585,10 @@ fn graded_words(d: &ReportData) -> String {
 
 fn plain_summary(d: &ReportData) -> PlainSummary {
     let n = d.resolved_binary;
-    // The one group that is proven off, said wherever the calls taken together prove nothing.
+    // The one group that is proven off, and the number ranges, said wherever the calls taken together
+    // prove nothing.
     let group = worst_group(d).map(|(row, e, way)| (untrusted::tag(&row.tag), e, way));
+    let ranges = ranges_proven_off(d).is_some();
     let mut insights: Vec<Insight> = Vec::new();
 
     // — Honest sample? (resolution discipline) —
@@ -2610,6 +2669,7 @@ fn plain_summary(d: &ReportData) -> PlainSummary {
         Verdict::NoEvidenceOfMiscalibration if group.is_some() => {
             ("Off in one group".into(), "unknown")
         }
+        Verdict::NoEvidenceOfMiscalibration if ranges => ("Number ranges off".into(), "unknown"),
         // A quiet test that would miss most 30% errors is not a green light: the badge
         // and card showed "No miscalibration found" in green at a sensitivity of 4%.
         Verdict::NoEvidenceOfMiscalibration
@@ -2640,6 +2700,7 @@ fn plain_summary(d: &ReportData) -> PlainSummary {
             Verdict::MiscalibratedBothWays => "Your errors run BOTH ways — too sure at one end of your range and not sure enough at the other. They cancel in the average, so there is no single direction to shade: look at the reliability diagram to see where each half goes wrong.",
             Verdict::NoEvidenceOfMiscalibration if group.is_some() => "Over all of them together no error is proven, but one group is off: see below.",
             Verdict::NoEvidenceOfMiscalibration if signs_short_of_proof(d) => "There are signs that your confidence is off, and no proof yet: see below whether this is real.",
+            Verdict::NoEvidenceOfMiscalibration if ranges => "Nothing in these calls shows your confidence is off. That is not the same as proof it's right, and your number ranges are another matter: see below.",
             Verdict::NoEvidenceOfMiscalibration => "Nothing in the record shows your confidence is off. That is not the same as proof it's right — the test can miss patterns, and a small record hides a lot.",
         };
         // A withheld verdict gives no reading, so it does not quote the accuracy
@@ -2688,7 +2749,12 @@ fn plain_summary(d: &ReportData) -> PlainSummary {
         } else if e >= RECAL_MIN_E {
             "Maybe — the signs are suggestive but not yet conclusive. Keep logging.".to_string()
         } else {
-            format!("No. Across {en} graded calls the test found no miscalibration. That is not proof you are calibrated — the test can miss patterns it isn't looking for — but nothing here is demonstrably off.")
+            let here = if ranges {
+                "in your yes/no calls"
+            } else {
+                "here"
+            };
+            format!("No. Across {en} graded calls the test found no miscalibration. That is not proof you are calibrated — the test can miss patterns it isn't looking for — but nothing {here} is demonstrably off.")
         };
         insights.push(Insight {
             label: "Is any of this real, or a small-sample fluke?",
@@ -2729,13 +2795,12 @@ fn plain_summary(d: &ReportData) -> PlainSummary {
 
     // — Numeric ranges (only if you've made any) —
     if let Some(num) = &d.numeric {
-        let a = if num.coverage_gap < -0.05 {
-            format!("Your number ranges are TOO NARROW — meant to contain the true value {} of the time, they only did {} of the time. You're overconfident about numbers, just like probabilities.", pct(num.nominal_coverage), pct(num.empirical_coverage))
-        } else if num.coverage_gap > 0.05 {
-            format!("Your number ranges are too WIDE — they caught the value {} of the time versus the {} you aimed for, so you can afford to be sharper.", pct(num.empirical_coverage), pct(num.nominal_coverage))
-        } else {
-            "Your number ranges are about the right width — well judged.".to_string()
-        };
+        let a = format!(
+            "Meant to contain the true value {} of the time, they did {} of the time. Your number ranges {}",
+            pct(num.nominal_coverage),
+            pct(num.empirical_coverage),
+            ranges_reading(num)
+        );
         insights.push(Insight {
             label: "And your number ranges?",
             answer: a,
@@ -2784,6 +2849,12 @@ fn plain_summary(d: &ReportData) -> PlainSummary {
     if let Some((tag, _, way)) = &group {
         actions.push(format!(
             "Trust your '{tag}' calls least: there you are {way}, and that is proven."
+        ));
+    }
+    let factor = d.numeric.as_ref().and_then(ranges_factor);
+    if let Some(m) = factor.filter(|_| d.verdict != Verdict::Withheld) {
+        actions.push(format!(
+            "Make your number ranges about {m:.2} times as wide as you would."
         ));
     }
     let earned = d.eprocess.is_some_and(|e| e >= RECAL_MIN_E)
@@ -2874,6 +2945,12 @@ fn plain_summary(d: &ReportData) -> PlainSummary {
             pending_due_note(d).map(|s| format!(" {s}.")).unwrap_or_default()
         ),
     };
+    let headline = match d.verdict {
+        Verdict::NoEvidenceOfMiscalibration if ranges => {
+            format!("{headline} Your number ranges are off, though: see below.")
+        }
+        _ => headline,
+    };
     let evidence_tag = match d.eprocess {
         _ if d.verdict == Verdict::Withheld => "verdict withheld",
         _ if n == 0 && d.resolved_numeric > 0 => "number ranges only",
@@ -2942,8 +3019,10 @@ fn mood(d: &ReportData) -> Mood {
     // that it rounds to nothing: 3 points at 2,400 calls were "NOTHING OFF YET, calibration
     // 100/100, miscalibrated both ways".
     let group_off = worst_group(d).is_some();
+    let ranges_miss = ranges_proven_off(d).is_some();
     let off = signs_short_of_proof(d)
         || group_off
+        || ranges_miss
         || !matches!(
             d.verdict,
             Verdict::NoEvidenceOfMiscalibration | Verdict::CalibratedButUninformative
@@ -2966,6 +3045,9 @@ fn mood(d: &ReportData) -> Mood {
         Verdict::BiasedNo => "leans no — you over-predict that things don't",
         Verdict::CalibratedButUninformative => "your confidence sorts nothing — fix that first",
         Verdict::NoEvidenceOfMiscalibration if group_off => "one group of calls is off for sure",
+        Verdict::NoEvidenceOfMiscalibration if ranges_miss => {
+            "no miscalibration found in your yes/no calls, but your number ranges are off"
+        }
         Verdict::NoEvidenceOfMiscalibration => "no miscalibration found",
         Verdict::MiscalibratedBothWays => {
             "miscalibrated both ways — the errors cancel in the average"
@@ -3922,6 +4004,108 @@ mod tests {
         assert!(worst_group(&d).is_none());
     }
 
+    /// `n` ranges meant to catch the value four times in five, of which `caught` do, spread evenly.
+    fn ranges(n: usize, caught: usize) -> Vec<Claim> {
+        (0..n)
+            .map(|i| {
+                let inside = i * caught / n != (i + 1) * caught / n;
+                let value = if inside { 0.5 } else { 1.2 };
+                numeric(&format!("n{i}"), 0.0, 1.0, 0.8, value)
+            })
+            .collect()
+    }
+
+    /// Of honest records of 5 to 20 ranges six in ten miss by more than five points, and each was told
+    /// "TOO NARROW" or "too WIDE", the rest "Well judged".
+    #[test]
+    fn number_ranges_are_judged_only_where_it_shows() {
+        for (n, caught, narrow, shown) in [
+            (5, 3, true, false),
+            (5, 5, false, false),
+            (30, 21, true, false),
+            (80, 44, true, true),
+            (120, 119, false, true),
+        ] {
+            let ledger = Ledger {
+                claims: ranges(n, caught),
+                ..Default::default()
+            };
+            let e = ReportData::compute(&ledger, None, 10, td()).numeric;
+            let e = e.unwrap().coverage_eprocess.unwrap();
+            assert_eq!(e >= EVIDENCE_ALARM, shown, "{caught} of {n}: e = {e}");
+            let way = if narrow { "TOO NARROW" } else { "too WIDE" };
+            for page in [render(&ledger, None, 10, td()), plain_line(&ledger)] {
+                assert_eq!(page.contains(&format!("are {way}")), shown, "{page}");
+                assert_eq!(page.contains(&format!("look {way}")), !shown, "{page}");
+                assert_eq!(page.contains("not shown to be more"), !shown, "{page}");
+                let resized = page.contains("as wide") || page.contains("Recalibration");
+                assert_eq!(resized, shown, "{page}");
+                assert!(!page.contains("like probabilities"), "{page}");
+            }
+        }
+        let good = Ledger {
+            claims: ranges(10, 8),
+            ..Default::default()
+        };
+        for page in [render(&good, None, 10, td()), plain_line(&good)] {
+            assert!(!page.to_lowercase().contains("well judged"), "{page}");
+            assert!(!page.contains("NARROW") && !page.contains("WIDE"), "{page}");
+        }
+        // Points miss, and have no width to correct. The few ranges beside them were too wide, so what
+        // would narrow those is no advice under "TOO NARROW".
+        let points = (0..40).map(|i| numeric(&format!("p{i}"), 1.0, 1.0, 0.8, 2.0));
+        let wide = (0..10).map(|i| numeric(&format!("w{i}"), 0.0, 1.0, 0.8, 0.6));
+        let mixed = Ledger {
+            claims: points.chain(wide).collect(),
+            ..Default::default()
+        };
+        for page in [render(&mixed, None, 10, td()), plain_line(&mixed)] {
+            assert!(page.contains("are TOO NARROW"), "{page}");
+            assert!(
+                !page.contains("as wide") && !page.contains("SHARPEN"),
+                "{page}"
+            );
+        }
+    }
+
+    /// Ranges that were proven too narrow stood at the foot of a page that said DIALED IN, that nothing
+    /// was demonstrably off, and that nothing needed correcting.
+    #[test]
+    fn a_page_over_ranges_that_are_proven_off_does_not_say_that_all_is_well() {
+        let mut ledger = rows(&[(0.9, 300, 270), (0.2, 300, 60)]);
+        let all_is_well = [
+            "DIALED IN",
+            "nothing here is demonstrably off",
+            "Nothing here needs correcting",
+            "Nothing in the record shows",
+        ];
+        let page = plain_line(&ledger);
+        for said in all_is_well {
+            assert!(page.contains(said), "without ranges {said}: {page}");
+        }
+        ledger.claims.extend(ranges(80, 44));
+        let d = ReportData::compute(&ledger, None, 10, td());
+        assert_eq!(d.verdict, Verdict::NoEvidenceOfMiscalibration);
+        let page = plain_line(&ledger);
+        for said in all_is_well {
+            assert!(!page.contains(said), "{said}: {page}");
+        }
+        assert!(
+            page.contains("Your number ranges are off, though"),
+            "{page}"
+        );
+        assert!(page.contains("Your number ranges are TOO NARROW"), "{page}");
+        assert!(page.contains("times as wide"), "{page}");
+        assert_eq!(mood(&d).name, "CLOSE");
+        let badge = render_badge_svg(&ledger, None, 10, td());
+        assert!(badge.contains("Number ranges off"), "{badge}");
+        let rich = render(&ledger, None, 10, td());
+        assert!(
+            rich.contains("But your number ranges are TOO NARROW"),
+            "{rich}"
+        );
+    }
+
     /// `ana report --plain --tag kind:estimate`: sixty ranges, and the page said that it was based on
     /// nothing, that everything had turned out the same way, and not to over-read nothing.
     #[test]
@@ -4193,9 +4377,10 @@ mod tests {
                 badge.contains("class=\"mark\"") || badge.contains("class=\"dot\""),
                 card.contains("class=\"brier\"") || card.contains("class=\"gauge\""),
                 rich.contains("TOO NARROW") || rich.contains("interval score"),
+                card.contains("times as wide"),
             ]
         };
-        assert_eq!(readings(&of(&claims)), [true; 4]);
+        assert_eq!(readings(&of(&claims)), [true; 5]);
         let intervals_only = claims.split_off(40);
         for mut part in [[claims, intervals_only.clone()].concat(), intervals_only] {
             for i in 0..20 {
@@ -4210,7 +4395,7 @@ mod tests {
             let ledger = of(&part);
             let d = ReportData::compute(&ledger, None, 10, td());
             assert_eq!(d.verdict, Verdict::Withheld);
-            assert_eq!(readings(&ledger), [false; 4]);
+            assert_eq!(readings(&ledger), [false; 5]);
             let rich = render(&ledger, None, 10, td());
             assert!(rich.contains("VERDICT          WITHHELD"), "{rich}");
         }

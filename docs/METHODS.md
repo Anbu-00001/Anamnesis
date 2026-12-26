@@ -695,6 +695,13 @@ residuals: the multiplier on your half-widths that would make your coverage hit
 its nominal level. It is gated on the coverage e-process, which reuses the binary
 test with `prob = level, outcome = contained`.
 
+Coverage alone shows little in a small record: of honest records of 5 to 20 ranges at
+80%, six in ten miss 80% by more than five points. So the report says that your ranges
+*are* too narrow or too wide only once that e-process reaches 20. From 3 on, where the
+width correction is offered, it speaks of signs, and below that of how it looks. The
+verdict is about yes/no calls alone, and ranges that are proven off are named beside it:
+in both reports, by the cat, on the badge, and in the line that opens a session.
+
 CRPS is deliberately not implemented: for the interval format recorded here, the
 Winkler score already *is* its specialisation (WIS → CRPS as the number of
 intervals grows), and CRPS needs a distribution shape that was never recorded.

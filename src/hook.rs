@@ -18,7 +18,9 @@ use chrono::{NaiveDate, Utc};
 use serde_json::{json, Value};
 
 use crate::model::{Claim, Ledger, Outcome, Resolution, ResolvedBy};
-use crate::report::{right_on_average, signs_short_of_proof, worst_group, ReportData, Verdict};
+use crate::report::{
+    ranges_proven_off, right_on_average, signs_short_of_proof, worst_group, ReportData, Verdict,
+};
 use crate::seen::{self, Reader};
 use crate::store;
 use crate::untrusted;
@@ -206,6 +208,9 @@ fn standing_line(d: &ReportData) -> Option<String> {
         ),
         Verdict::NoEvidenceOfMiscalibration if signs_short_of_proof(d) => format!(
             "no miscalibration proven across {n} graded calls, but there are signs that your confidence is off — see `ana report`"
+        ),
+        Verdict::NoEvidenceOfMiscalibration if ranges_proven_off(d).is_some() => format!(
+            "no miscalibration found across {n} graded yes/no calls, but one is proven in your number ranges:"
         ),
         Verdict::NoEvidenceOfMiscalibration => format!(
             "no miscalibration found across {n} graded calls — which is not proof you are calibrated, only that nothing shows otherwise"
@@ -1318,6 +1323,9 @@ pub fn run(event: Event, ledger_path: &std::path::Path) -> Result<(), String> {
                 if let Some(k) = worst_kind(&d) {
                     context.push(k);
                 }
+            }
+            if let Some(ranges) = ranges_proven_off(&d) {
+                context.push(format!("  {ranges}"));
             }
             if d.evidence_ungraded_due > 0 {
                 if let Some(id) = &d.evidence_oldest_gap {
