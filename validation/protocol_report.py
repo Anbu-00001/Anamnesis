@@ -211,7 +211,7 @@ def main():
         return parse_ts(c["created_at"])
 
     window = [c for c in claims if since is None or when(c) >= since]
-    pinned = [c for c in window if c.get("check")]
+    pinned = [c for c in window if c.get("check") or c.get("check_fails")]
     auto = [c for c in window if c.get("resolution") and c["resolution"].get("resolved_by") == "auto"]
     auto_tp = [c for c in auto if "kind:tests-pass" in c.get("tags", [])]
     print(f"  claims in the window: {len(window)}   pinned: {len(pinned)}   graded by exit status: {len(auto)}"

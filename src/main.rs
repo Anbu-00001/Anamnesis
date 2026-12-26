@@ -118,6 +118,25 @@ enum Cmd {
         #[arg(long, requires = "check")]
         fails: bool,
     },
+    /// Predict how a command ends and run it, in one line. The prediction is logged first, and the
+    /// command's own exit status grades it: `ana try 0.8 "all tests pass" -- cargo test`
+    Try {
+        /// Probability that the statement is true: 0.7, .7 or 70%
+        #[arg(value_parser = prob_arg, allow_negative_numbers = true)]
+        prob: f64,
+        /// What you expect
+        statement: String,
+        /// The statement is that the command will FAIL, as when a new test has to catch a bug.
+        /// TRUE only if a test is seen to fail: code that does not build settles nothing
+        #[arg(long)]
+        fails: bool,
+        /// Comma-separated tags. The project is added, and for a test run its kind
+        #[arg(long, value_delimiter = ',')]
+        tags: Vec<String>,
+        /// The command, after `--`
+        #[arg(last = true, required = true, num_args = 1.., allow_hyphen_values = true)]
+        command: Vec<String>,
+    },
     /// Run the command a claim was pinned to, and grade the claim from its exit status
     Run {
         id: String,
@@ -369,16 +388,24 @@ fn join_interval(mut words: Vec<OsString>) -> Vec<OsString> {
 
 fn main() -> ExitCode {
     let cli = Cli::parse_from(join_interval(std::env::args_os().collect()));
-    // `ana run` hands back the command's own exit code, so it cannot go through
+    // These two hand back the command's own exit code, so they cannot go through
     // `run`, whose every error becomes exit status 1.
-    if let Cmd::Run { id, command } = &cli.cmd {
-        return match cmd_run(&cli, id, command) {
-            Ok(code) => code,
-            Err(msg) => {
-                eprintln!("error: {msg}");
-                ExitCode::FAILURE
-            }
-        };
+    let ran = match &cli.cmd {
+        Cmd::Run { id, command } => Some(cmd_run(&cli, id, command)),
+        Cmd::Try {
+            prob,
+            statement,
+            fails,
+            tags,
+            command,
+        } => Some(cmd_try(&cli, *prob, statement, *fails, tags, command)),
+        _ => None,
+    };
+    if let Some(ended) = ran {
+        return ended.unwrap_or_else(|msg| {
+            eprintln!("error: {msg}");
+            ExitCode::FAILURE
+        });
     }
     match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
@@ -398,9 +425,7 @@ fn main() -> ExitCode {
 /// command that is not the pinned one is refused *before* it is run. And the pinned text
 /// is only compared, never executed: the command that runs is the one the caller typed.
 fn cmd_run(cli: &Cli, id: &str, command: &[String]) -> Result<ExitCode, String> {
-    use anamnesis::model::{collapse_spaces, ResolvedBy};
-
-    let path = data_path(cli)?;
+    let path = path_of(cli, id)?;
     let ledger = store::load(&path).map_err(|e| load_error(&path, e))?;
     let idx = ledger.index_of(id)?;
     let c = &ledger.claims[idx];
@@ -431,33 +456,222 @@ fn cmd_run(cli: &Cli, id: &str, command: &[String]) -> Result<ExitCode, String> 
     let to_fail = c.is_to_fail();
     drop(ledger);
 
-    let ran = anamnesis::check::run_command(command)
-        .map_err(|e| format!("could not start `{}`: {e}", line(&command[0], 80)))?;
-    let Some(code) = ran.code else {
-        eprintln!(
-            "ana: the command was ended by a signal, so there is no exit status and [{cid}] was not graded. It is still open."
-        );
-        return Ok(ExitCode::FAILURE);
+    let ran = start(command)?;
+    settle(cli, &path, &cid, to_fail, command, ran, None)
+}
+
+/// Run `command`, passing its output through.
+fn start(command: &[String]) -> Result<anamnesis::check::Ran, String> {
+    anamnesis::check::run_command(command)
+        .map_err(|e| format!("could not start `{}`: {e}", line(&command[0], 80)))
+}
+
+/// `ana try PROB "<statement>" -- <command>`: log the prediction, then run the command and grade it,
+/// as `ana add --check` and `ana run` do in two steps with an id to carry from one to the other.
+///
+/// The prediction is in the ledger before the command starts. What `ana add` only remarks on, a
+/// sentence that says the opposite of its pin, is refused here, because the wrong grade would come in
+/// the same breath.
+fn cmd_try(
+    cli: &Cli,
+    prob: f64,
+    statement: &str,
+    fails: bool,
+    tags: &[String],
+    command: &[String],
+) -> Result<ExitCode, String> {
+    use anamnesis::{check, pin};
+
+    let statement = statement.trim();
+    if statement.is_empty() {
+        return Err("statement must not be empty".into());
+    }
+    if command.iter().any(|w| w == "--fails") {
+        return Err("put --fails before the `--`; what stands behind it is the command's own. Nothing was logged or run.".into());
+    }
+    let pinned = check::pin_words(command)?;
+    if let Some(odd) = check::at_odds(statement, &pinned, fails) {
+        let how = match fails {
+            true => "Leave --fails out",
+            false => "Put --fails before the `--`",
+        };
+        return Err(format!(
+            "{odd}. Nothing was logged or run. {how}, or say what you do expect."
+        ));
+    }
+    note_certainty(prob);
+
+    // Claude Code's hooks read the agent's ledger, so that is where a prediction goes that was typed
+    // in one of its shells. A ledger that is named is the one.
+    let named = std::env::var_os("ANAMNESIS_DATA").is_some_and(|p| !p.is_empty());
+    let path = match cli.data.is_some() || named || !pin::in_claude_code() {
+        true => data_path(cli)?,
+        false => agent_ledger_path()?,
+    };
+    let now = Utc::now();
+    let today = now.date_naive();
+    let tags = tags_of_try(tags, command, fails, today);
+    let forecast = Forecast {
+        at: now,
+        prob: Some(prob),
+        interval: None,
+        because: None,
+    };
+
+    let guard = store::lock(&path).map_err(|e| format!("locking {}: {e}", path.display()))?;
+    let mut ledger = store::load(&path).map_err(|e| load_error(&path, e))?;
+    // The same line typed again after a run that gave no answer asks the same question. One whose run
+    // has not ended yet may be another agent's, about other code.
+    let again = ledger.claims.iter_mut().find(|c| {
+        c.is_open()
+            && !c.is_void()
+            && c.extra.contains_key(UNANSWERED)
+            && c.statement == statement
+            && c.check_matches(command)
+            && c.is_to_fail() == fails
+            && c.resolve_by == Some(today)
+            && tags.iter().all(|t| c.tags.contains(t))
+    });
+    let is_new = again.is_none();
+    let (id, said) = match again {
+        Some(c) => {
+            let before = c.forecasts.last().and_then(|f| f.prob);
+            let revised = before.filter(|p| *p != prob).map(|p| {
+                c.forecasts.push(forecast);
+                format!(" ({} → {})", pct(p), pct(prob))
+            });
+            let id = tag(&c.id);
+            let revised = revised.unwrap_or_default();
+            let said =
+                format!("[{id}] is still open from before, and this run may settle it{revised}");
+            (c.id.clone(), said)
+        }
+        None => {
+            let id = new_id(&ledger, statement, now);
+            let said = format!("added [{id}]  {}  \"{}\"", pct(prob), printable(statement));
+            ledger.claims.push(Claim {
+                id: id.clone(),
+                statement: statement.to_string(),
+                created_at: now,
+                resolve_by: Some(today),
+                horizon_days: Some(anamnesis::evidence::horizon_for(&tags)),
+                tags,
+                kind: ClaimKind::Binary,
+                stake: 1.0,
+                forecasts: vec![forecast],
+                resolution: None,
+                void: None,
+                check: Some(pinned.clone()).filter(|_| !fails),
+                check_fails: Some(pinned.clone()).filter(|_| fails),
+                failed_tests: None,
+                extra: pin::origin_here(),
+                amendments: Vec::new(),
+            });
+            (id, said)
+        }
+    };
+    store::save(&path, &ledger).map_err(|e| format!("saving: {e}"))?;
+    drop(guard);
+    if !cli.json {
+        println!("{said}");
+    }
+
+    let ran = match start(command) {
+        Ok(ran) => ran,
+        // Nothing was run and nothing found out, so there is nothing to keep.
+        Err(e) if is_new => {
+            change(&path, |ledger| ledger.claims.retain(|c| c.id != id))?;
+            return Err(format!("{e}, so [{id}] was taken out again."));
+        }
+        Err(e) => return Err(format!("{e}. [{id}] is still open.")),
+    };
+    settle(cli, &path, &id, fails, command, ran, Some(&pinned))
+}
+
+/// The tags `ana try` gives a claim beside those it was given: its project, for a test run which way it
+/// is to end, and inside Claude Code who it is and the day.
+fn tags_of_try(given: &[String], command: &[String], fails: bool, today: NaiveDate) -> Vec<String> {
+    use anamnesis::{check, pin};
+    let agent = pin::in_claude_code();
+    let given = normalize_tags(given);
+    let missing = |ns: &str| !given.iter().any(|t| t.starts_with(ns));
+    let mut tags = Vec::new();
+    if agent && missing("who:") {
+        tags.push("who:claude".to_string());
+    }
+    if check::runs_tests(command) {
+        tags.push("kind:tests-pass".to_string());
+    }
+    if missing("project:") {
+        tags.push(format!("project:{}", pin::project_here()));
+    }
+    if agent && missing("session:") {
+        tags.push(format!("session:{today}"));
+    }
+    tags.extend(given);
+    if fails {
+        tags = check::tags_to_fail(&tags);
+    }
+    normalize_tags(&tags)
+}
+
+/// In a claim that `ana try` made: when its command last ran without giving an answer.
+const UNANSWERED: &str = "unanswered";
+
+/// Grade claim `cid` from how its command ended, and hand back the command's own exit code. `tried` is
+/// the command as `ana try` pinned it: whoever typed that has not seen the way to settle the claim yet.
+fn settle(
+    cli: &Cli,
+    path: &std::path::Path,
+    cid: &str,
+    to_fail: bool,
+    command: &[String],
+    ran: anamnesis::check::Ran,
+    tried: Option<&str>,
+) -> Result<ExitCode, String> {
+    use anamnesis::model::{collapse_spaces, ResolvedBy};
+
+    let cmdline = collapse_spaces(&command.join(" "));
+    let answer = match ran.code {
+        Some(code) => anamnesis::hook::answer(to_fail, command, i64::from(code), &ran.facts)
+            .map(|came_true| (code, came_true))
+            .map_err(|why| {
+                let shown = line(&cmdline, MAX_LINE);
+                format!("`{shown}` exited {code}, but {why}, so")
+            }),
+        None => Err("the command was ended by a signal, so there is no exit status and".into()),
     };
     // The command's own code is ana's, so `ana run -- cargo test` can stand in for it.
-    let exit = ExitCode::from(anamnesis::check::exit_byte(code));
-    let cmdline = collapse_spaces(&command.join(" "));
-    let happened = match anamnesis::hook::answer(to_fail, command, i64::from(code), &ran.facts) {
-        Ok(came_true) => came_true,
+    let exit = ran.code.map_or(ExitCode::FAILURE, |code| {
+        ExitCode::from(anamnesis::check::exit_byte(code))
+    });
+    let (code, happened) = match answer {
+        Ok(answer) => answer,
         Err(why) => {
-            eprintln!(
-                "ana: `{}` exited {code}, but {why}, so [{cid}] was not graded. It is still open.",
-                line(&cmdline, MAX_LINE)
-            );
+            let how = tried.map_or(String::new(), |check| {
+                let check = line(check, MAX_LINE);
+                format!(": type the same line again, or `ana run {cid} -- {check}`")
+            });
+            eprintln!("ana: {why} [{cid}] was not graded. It is still open{how}.");
+            if cli.json {
+                out_json(json!({ "id": cid, "outcome": null, "exit_code": ran.code }));
+            }
+            if tried.is_some() {
+                change(path, |ledger| {
+                    if let Some(c) = ledger.claims.iter_mut().find(|c| c.id == cid) {
+                        c.extra.insert(UNANSWERED.into(), json!(Utc::now()));
+                    }
+                })?;
+            }
             return Ok(exit);
         }
     };
 
     // Only now take the lock, and look again: the claim may have changed while the
     // command ran.
-    let _guard = store::lock(&path).map_err(|e| format!("locking {}: {e}", path.display()))?;
-    let mut ledger = store::load(&path).map_err(|e| load_error(&path, e))?;
-    let idx = ledger.index_of(&cid)?;
+    let _guard = store::lock(path).map_err(|e| format!("locking {}: {e}", path.display()))?;
+    let mut ledger = store::load(path).map_err(|e| load_error(path, e))?;
+    let idx = ledger.index_of(cid)?;
     {
         let c = &ledger.claims[idx];
         let same = c.check_matches(command) && c.is_to_fail() == to_fail;
@@ -483,7 +697,7 @@ fn cmd_run(cli: &Cli, id: &str, command: &[String]) -> Result<ExitCode, String> 
         note: Some(format!("auto: `{cmdline}` exited {code} (ana run)")),
         resolved_by: Some(ResolvedBy::Auto),
     });
-    store::save(&path, &ledger).map_err(|e| format!("saving: {e}"))?;
+    store::save(path, &ledger).map_err(|e| format!("saving: {e}"))?;
 
     let brier = (prob - if happened { 1.0 } else { 0.0 }).powi(2);
     if cli.json {
@@ -552,6 +766,32 @@ fn data_path(cli: &Cli) -> Result<PathBuf, String> {
                 .into(),
         ),
     }
+}
+
+/// The ledger that holds claim `id`: the one every command uses, or, where that has no such claim, the
+/// agent's. The hooks and the MCP tools name claims of that one, and from a shell in which nothing
+/// says where it is they could not be found.
+fn path_of(cli: &Cli, id: &str) -> Result<PathBuf, String> {
+    let path = data_path(cli)?;
+    let has =
+        |p: &PathBuf| store::load(p).is_ok_and(|l| l.claims.iter().any(|c| c.id.starts_with(id)));
+    if cli.data.is_none() && !has(&path) {
+        if let Some(agents) = agent_ledger_path().ok().filter(has) {
+            return Ok(agents);
+        }
+    }
+    Ok(path)
+}
+
+/// Change a ledger under its lock.
+fn change(
+    path: &std::path::Path,
+    how: impl FnOnce(&mut anamnesis::model::Ledger),
+) -> Result<(), String> {
+    let _guard = store::lock(path).map_err(|e| format!("locking {}: {e}", path.display()))?;
+    let mut ledger = store::load(path).map_err(|e| load_error(path, e))?;
+    how(&mut ledger);
+    store::save(path, &ledger).map_err(|e| format!("saving: {e}"))
 }
 
 /// The global agent ledger driven by `ana mcp` and the Claude Code plugin — the
@@ -1106,6 +1346,31 @@ fn check_prob(p: f64) -> Result<(), String> {
     }
 }
 
+fn note_certainty(p: f64) {
+    if p == 0.0 || p == 1.0 {
+        eprintln!(
+            "note: {} is certainty. If it turns out wrong, its log score is the worst there is (clamped to 13.8); say 0.99 or 0.01 if any doubt is left.",
+            pct(p)
+        );
+    }
+}
+
+/// An id for a claim logged now that no other claim has.
+fn new_id(
+    ledger: &anamnesis::model::Ledger,
+    statement: &str,
+    now: chrono::DateTime<Utc>,
+) -> String {
+    let mut salt = now.timestamp_nanos_opt().unwrap_or(0) as u64;
+    loop {
+        let id = gen_id(statement, salt);
+        if !ledger.has_id(&id) {
+            return id;
+        }
+        salt = salt.wrapping_add(1);
+    }
+}
+
 /// `ana trial start|status`. Neither prints the schedule or today's arm: an agent may be
 /// the one running it, and the model is never told which week is which.
 fn cmd_trial(
@@ -1224,7 +1489,14 @@ fn run(cli: Cli) -> Result<(), String> {
         return cmd_demo(&cli, keep.as_deref(), *plain);
     }
 
-    let path = data_path(&cli)?;
+    let path = match &cli.cmd {
+        Cmd::Update { id, .. }
+        | Cmd::Resolve { id, .. }
+        | Cmd::Show { id }
+        | Cmd::Void { id, .. }
+        | Cmd::Amend { id, .. } => path_of(&cli, id)?,
+        _ => data_path(&cli)?,
+    };
 
     // Lock BEFORE loading, and hold it for the whole function, so concurrent
     // writers serialise instead of each overwriting the other's claim.
@@ -1237,7 +1509,7 @@ fn run(cli: Cli) -> Result<(), String> {
     let mut ledger = store::load(&path).map_err(|e| load_error(&path, e))?;
 
     match &cli.cmd {
-        Cmd::Run { .. } => unreachable!("`ana run` is dispatched in main"),
+        Cmd::Run { .. } | Cmd::Try { .. } => unreachable!("dispatched in main"),
         Cmd::Add {
             statement,
             prob,
@@ -1265,11 +1537,8 @@ fn run(cli: Cli) -> Result<(), String> {
                     format!("--by {e}; to record past forecasts, use `ana import`.")
                 })?;
             }
-            if let Some(p) = prob.filter(|p| *p == 0.0 || *p == 1.0) {
-                eprintln!(
-                    "note: {} is certainty. If it turns out wrong, its log score is the worst there is (clamped to 13.8); say 0.99 or 0.01 if any doubt is left.",
-                    pct(p)
-                );
+            if let Some(p) = prob {
+                note_certainty(*p);
             }
 
             let (kind, forecast) = match (prob, interval) {
@@ -1321,14 +1590,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 }
             };
 
-            let mut salt = now.timestamp_nanos_opt().unwrap_or(0) as u64;
-            let id = loop {
-                let candidate = gen_id(&statement, salt);
-                if !ledger.has_id(&candidate) {
-                    break candidate;
-                }
-                salt = salt.wrapping_add(1);
-            };
+            let id = new_id(&ledger, &statement, now);
             let mut tags = normalize_tags(tags);
             if *fails {
                 tags = anamnesis::check::tags_to_fail(&tags);

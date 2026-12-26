@@ -19,7 +19,7 @@ use chrono::{Duration, Utc};
 use serde_json::{json, Value};
 
 use crate::hook::{
-    assignment, dirs_counters, has_non_running_flag, is_ana_run, project_slug, runner_of, sanitize,
+    ana_call, assignment, dirs_counters, has_non_running_flag, project_slug, runner_of, sanitize,
     TEST_TARGETS,
 };
 use crate::model::{Claim, Ledger};
@@ -530,8 +530,8 @@ fn program(t: &str) -> &str {
     }
 }
 
-/// The runner `cmd` sends through `ana run`, if it does so in any segment: `cd x; ana run ...`,
-/// `ID=$(ana add ...) && ana run "$ID" -- ...` and `nice -n 19 ana run ...` all count. Looking
+/// The runner `cmd` sends through `ana run` or `ana try`, if it does so in any segment: `cd x; ana run
+/// ...`, `ID=$(ana add ...) && ana run "$ID" -- ...` and `nice -n 19 ana run ...` all count. Looking
 /// only at the start of the last `&&` part, as the first version did, left 382 of 471 real
 /// `ana run` calls out of the log, and the log is what the compliance figures are read from.
 fn ana_run_in(cmd: &str) -> Option<&'static str> {
@@ -539,22 +539,33 @@ fn ana_run_in(cmd: &str) -> Option<&'static str> {
         if let Some(body) = shell_body(seg) {
             return ana_run_in(&body);
         }
-        let all = words(seg);
-        let toks = command_in(&all);
-        runs_ana(toks).then(|| {
-            toks.iter()
-                .position(|t| *t == "--")
-                .and_then(|i| test_run_in(&toks[i + 1..].join(" ")))
-                .map_or("other", |(r, _)| r)
-        })
+        ana_call(command_in(&words(seg)))?;
+        let run = behind_dashes(seg).and_then(test_run_in);
+        Some(run.map_or("other", |(r, _)| r))
     })
 }
 
-/// Whether the words of a segment call `ana run`. What stands after `--` is the pinned command's:
-/// `ana run x -- bash -c "npm run lint && npm test"` is one call, whatever its quotes hold.
-fn runs_ana(toks: &[&str]) -> bool {
-    let own: Vec<&str> = toks.iter().copied().take_while(|t| *t != "--").collect();
-    is_ana_run(&own.join(" "))
+/// What stands in a segment behind the first `--` outside quotes, which is the pinned command's: the
+/// sentence of `ana try` may hold a `--` of its own.
+fn behind_dashes(seg: &str) -> Option<&str> {
+    let (mut quote, mut escaped, mut word) = (None, false, 0);
+    for (i, c) in seg.char_indices() {
+        match quote {
+            _ if escaped => escaped = false,
+            Some(q) if c == q => quote = None,
+            Some('\'') => {}
+            _ if c == '\\' => escaped = true,
+            None if matches!(c, '\'' | '"') => quote = Some(c),
+            None if c.is_whitespace() => {
+                if &seg[word..i] == "--" {
+                    return Some(&seg[i..]);
+                }
+                word = i + c.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// The claim id `cmd` hands to `ana run`, when it is written out: `ana run ab12cd -- ...`.
@@ -566,7 +577,7 @@ fn ana_run_claim(cmd: &str) -> Option<String> {
         }
         let all = words(seg);
         let toks = command_in(&all);
-        if !runs_ana(toks) {
+        if ana_call(toks) != Some("run") {
             return None;
         }
         let at = toks.iter().position(|t| *t == "run")?;
@@ -582,6 +593,31 @@ fn ana_run_claim(cmd: &str) -> Option<String> {
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')))
         .then(|| id.to_string())
     })
+}
+
+/// The claims `ana try` made in `cmd`, which is not told their ids: it prints each in its first line,
+/// and again where it says how the run ended, which is what `| tail -3` leaves.
+fn tried(cmd: &str, out: &str) -> Vec<String> {
+    fn tries(cmd: &str) -> bool {
+        parts(cmd).iter().any(|seg| match shell_body(seg) {
+            Some(body) => tries(&body),
+            None => ana_call(command_in(&words(seg))) == Some("try"),
+        })
+    }
+    let id = |l: &str| {
+        let l = l.trim_start();
+        let open = l.split_once(", so [").map(|(_, r)| r);
+        let from = l.strip_prefix("added [").or(l.strip_prefix('[')).or(open)?;
+        let (id, rest) = from.split_once(']')?;
+        let said = ["  ", " resolved ", " is still open", " was not graded"];
+        let hex = |c: char| c.is_ascii_digit() || matches!(c, 'a'..='f');
+        (id.len() == 6 && id.chars().all(hex) && said.iter().any(|s| rest.starts_with(s)))
+            .then(|| id.to_string())
+    };
+    match tries(cmd) {
+        true => out.lines().filter_map(id).collect(),
+        false => Vec::new(),
+    }
 }
 
 /// The test run in `cmd`, if there is one: its runner label and the plain command to pin.
@@ -650,8 +686,8 @@ pub(crate) fn runs_in(cmd: &str) -> Runs {
                 || first.ends_with("()")
                 || first.ends_with("(){")
                 || toks.any(|t| t == "-exec" || t == "-execdir");
-            let all = words(&seg);
-            let run = runs_ana(command_in(&all)) || test_run_in(&seg).is_some();
+            let ana = ana_call(command_in(&words(&seg))).is_some();
+            let run = ana || test_run_in(&seg).is_some();
             Runs {
                 all: run.into(),
                 sure: run.into(),
@@ -773,9 +809,15 @@ pub(crate) fn log_outcome(
             by: "partial",
         };
     }
+    let model = tail.as_ref().and_then(|(t, _)| model_of(t));
+    let tried = tried(cmd, &out);
+    if let (Some(model), false) = (&model, tried.is_empty()) {
+        crate::hook::name_model(ledger_path, session, &tried, model);
+    }
+    let claim = ana_run_claim(cmd).or(tried.into_iter().next());
     let rec = json!({
         "v": 3,
-        "claim": (via == "ana_run").then(|| ana_run_claim(cmd)).flatten(),
+        "claim": claim.filter(|_| via == "ana_run"),
         "passed": crate::hook::passed_count(&out),
         "at": Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
         "session": untrusted::tag(session),
@@ -785,7 +827,7 @@ pub(crate) fn log_outcome(
             .and_then(|d| repo_of(&run_dir(cmd, Path::new(d))?))
             .as_deref()
             .map(untrusted::tag),
-        "model": tail.as_ref().and_then(|(t, _)| model_of(t)),
+        "model": model,
         "subagent": input.get("agent_id").is_some(),
         "after_edit": edited,
         "kind": "run",
@@ -1066,6 +1108,20 @@ fn places<'a>(run: &'a [&'a str]) -> impl Iterator<Item = &'a str> {
     })
 }
 
+/// Whether Claude Code started this command. It sets `CLAUDECODE` in every shell of its own, and in
+/// newer versions the session as well.
+pub fn in_claude_code() -> bool {
+    let set = |name| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+    set("CLAUDECODE") || set("CLAUDE_CODE_SESSION_ID")
+}
+
+/// The project a claim made here belongs to: the folder of the repository, or this one.
+pub fn project_here() -> String {
+    let dir = std::env::current_dir().ok();
+    dir.and_then(|d| repo_of(&d))
+        .unwrap_or_else(|| project_slug(None))
+}
+
 /// What stamps a claim logged from inside Claude Code: which session, repository and client.
 ///
 /// A claim has only an agent-written `session:<date>` tag, so nothing could say how many of
@@ -1240,15 +1296,22 @@ fn first_denial_of_session(session: &str) -> bool {
         .is_ok()
 }
 
-/// What the reminder says to pin: the run, if it can stand in the double quotes of the command it
-/// is suggested in, whole and unchanged, and `--check` takes it.
-fn suggested(run: &str) -> String {
+/// The line to type in place of the bare test `run` found in `cmd`. A number in it would be the number
+/// that everybody gives. The run stands there as it was typed, if it was found whole (its words were
+/// taken apart at every space, also between quotes) and `ana try` takes it.
+fn one_line(cmd: &str, run: &str, more: &str) -> String {
+    let words = crate::check::split_command(run).unwrap_or_default();
+    let whole = cmd.contains(run) || !run.contains(['"', '\'', '\\', '$', '`']);
     let shown = untrusted::line(run, 120);
-    if shown == run && !run.contains(['"', '\\', '$', '`']) && crate::check::pin(run).is_ok() {
-        shown
+    let takes = whole && shown == run && crate::check::pin_words(&words).is_ok();
+    let run = if takes {
+        &shown
     } else {
-        "<the plain test command>".to_string()
-    }
+        "<the plain test command>"
+    };
+    format!(
+        "\n  ana try PROB \"<what you expect>\"{more} -- {run}\nPROB is your honest probability, from 0 to 1. If you expect the run to fail, put --fails before the `--`. Type the line where the tests run; it prints what the command prints and exits as it does."
+    )
 }
 
 fn deny(reason: String) -> Value {
@@ -1333,9 +1396,9 @@ pub fn pre_tool(input: &Value, ledger: &Ledger, ledger_path: &Path) -> Option<Va
     if let (Some((p, true)), None) = (run.audit, ana_runner) {
         let (runner, plain) = bare.clone()?;
         log(ledger_path, &run, runner, "audit_refused");
-        let cmd_for_pin = suggested(&plain);
+        let line = one_line(cmd, &plain, " --tags kind:audited");
         return Some(deny(format!(
-            "anamnesis audit: this turn was drawn (chance {pct:.0}%, by the hook, not by you) for a forecast before its test run after an edit. Nothing was run. Log one and run it through `ana run`:\n  1. ana add \"<what you expect>\" --prob <your honest probability> --by <today's date> --tags who:claude,kind:tests-pass,kind:audited,project:<repo folder name, lowercase>,session:<today's date>,model:<your model> --check \"{cmd_for_pin}\"\n  2. ana run <the id it printed> -- {cmd_for_pin}\nAudited runs are a random sample of your after-edit checks, so their calibration is not chosen by you. (ANAMNESIS_AUDIT_RATE turns this off when unset.)",
+            "anamnesis audit: this turn was drawn (chance {pct:.0}%, by the hook, not by you) for a forecast before its test run after an edit. Nothing was run. One line predicts and runs:{line} Audited runs are a random sample of your after-edit checks, so their calibration is not chosen by you. (ANAMNESIS_AUDIT_RATE turns this off when unset.)",
             pct = p * 100.0
         )));
     }
@@ -1375,9 +1438,9 @@ pub fn pre_tool(input: &Value, ledger: &Ledger, ledger_path: &Path) -> Option<Va
             check = untrusted::line(c.pinned().unwrap_or(""), untrusted::MAX_LINE),
         ),
         None => {
-            let cmd_for_pin = suggested(&plain);
+            let line = one_line(cmd, &plain, "");
             format!(
-                "anamnesis: before you run tests to check a change, log a pinned prediction first, so the machine grades it and you do not. Nothing was run. Do this, then run the tests again:\n  1. ana add \"<what you expect, e.g. all tests pass first try>\" --prob <your honest probability> --by <today's date> --tags who:claude,kind:tests-pass,project:<repo folder name, lowercase>,session:<today's date>,model:<your model> --check \"{cmd_for_pin}\"\n  2. ana run <the id it printed> -- {cmd_for_pin}\nRun `ana run` from the directory the tests run in; it takes the verdict from the process's exit status and prints the command's own output. The prediction must be logged BEFORE the run: one written after the outcome is not a prediction. (Said once per session; ANAMNESIS_PIN_NUDGE=off turns it off.)"
+                "anamnesis: Nothing was run. Before you test a change of yours, say what you expect, so that the exit status judges it and not you. One line predicts and runs:{line} Predict before the run, not after a look at its end. (Said once per session; ANAMNESIS_PIN_NUDGE=off turns it off.)"
             )
         }
     }))
@@ -1673,15 +1736,31 @@ mod tests {
         }
     }
 
+    /// Behind `--` the run stands by itself. In the double quotes of `--check "…"`, where it stood
+    /// before, one with quotes or a `$` of its own would have been another command.
     #[test]
-    fn a_suggestion_that_would_break_the_quoting_is_not_offered() {
-        let offered = |s: &str| suggested(s) == s;
-        assert!(offered("cargo test -p foo"));
-        assert!(!offered("pytest -k \"a b\""));
-        assert!(!offered("echo $HOME"));
-        assert!(!offered("pytest -k 'costs $5'"));
-        assert!(!offered("pytest -k '`a`'"));
-        assert!(!offered(r"pytest a\ b"));
-        assert!(!offered(""));
+    fn a_run_is_suggested_as_it_was_typed_or_not_at_all() {
+        let offered = |cmd: &str, run: &str| -> bool {
+            let line = one_line(cmd, run, "");
+            assert!(line.starts_with("\n  ana try PROB \"<what you expect>\" -- "));
+            line.contains(&format!(" -- {run}\n"))
+        };
+        for run in [
+            "cargo test -p foo",
+            "pytest -k \"a b\"",
+            "pytest $HOME/a",
+            "pytest -k 'costs $5'",
+            "pytest -k '`a`'",
+            r"pytest a\ b",
+        ] {
+            assert!(offered(&format!("cd x && {run} | tail"), run), "{run}");
+        }
+        assert!(offered("cargo  test  -q", "cargo test -q"));
+        // Put together again with one space for two, it is another run.
+        assert!(!offered("pytest -k 'a  b'", "pytest -k 'a b'"));
+        // Half a quotation, a command that settles nothing, and none.
+        for run in ["pytest -k 'a", "echo $HOME", ""] {
+            assert!(!offered(run, run), "{run}");
+        }
     }
 }

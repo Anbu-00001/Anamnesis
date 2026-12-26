@@ -1010,3 +1010,512 @@ fn the_name_of_a_failed_test_is_shown_as_one_inert_line() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+// ───────────────────────────── in one line: `ana try` ─────────────────────────────
+
+/// A line typed in `dir` by somebody whose home is `home` and who has set nothing that says which
+/// ledger to use: how it ended, and what it printed.
+fn typed(home: &Path, dir: &str, env: &[(&str, &str)], line: &str) -> (i32, String, String) {
+    let mut sh = Command::new("sh");
+    for name in [
+        "ANAMNESIS_DATA",
+        "ANAMNESIS_AGENT_DATA",
+        "CLAUDECODE",
+        "CLAUDE_CODE_SESSION_ID",
+        "AI_AGENT",
+    ] {
+        sh.env_remove(name);
+    }
+    let bin = Path::new(ANA).parent().unwrap().display();
+    let path = format!("{bin}:{}:/usr/bin:/bin", home.display());
+    sh.env("HOME", home).env("PATH", path);
+    sh.envs(env.iter().copied()).current_dir(home.join(dir));
+    let o = sh.args(["-c", line]).output().unwrap();
+    let (out, err) = text(&o);
+    (o.status.code().unwrap(), out, err)
+}
+
+/// A home with a project in it, `Shop`, and a `pytest` that ends as [`ends`] says.
+fn shop(name: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let home = workdir(name);
+    fs::create_dir(home.join("Shop")).unwrap();
+    let pytest = home.join("pytest");
+    let stub = "#!/bin/sh\nd=$(dirname \"$0\")\ncat \"$d/out\"\nexit \"$(cat \"$d/code\")\"\n";
+    fs::write(&pytest, stub).unwrap();
+    fs::set_permissions(&pytest, fs::Permissions::from_mode(0o755)).unwrap();
+    home
+}
+
+/// The next `pytest` prints what the real one printed, and exits as it did.
+fn ends(home: &Path, name: &str, code: i32) {
+    fs::write(home.join("out"), printed(name)).unwrap();
+    fs::write(home.join("code"), code.to_string()).unwrap();
+}
+
+fn claims(ledger: &Path) -> Vec<serde_json::Value> {
+    let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(ledger).unwrap()).unwrap();
+    v["claims"].as_array().unwrap().clone()
+}
+
+/// The id in `added [ab12cd]  70%  "…"`, the first line it prints.
+fn added(out: &str) -> String {
+    let id = out
+        .strip_prefix("added [")
+        .and_then(|r| r.split(']').next());
+    id.unwrap_or_else(|| panic!("no claim was added:\n{out}"))
+        .to_string()
+}
+
+/// Two commands and an id to carry from one to the other were too much to ask before every test run.
+#[test]
+fn one_line_predicts_runs_and_grades() {
+    let home = shop("try");
+    let ledger = home.join(".anamnesis.json");
+    // It looks into the ledger while it runs: the prediction has to be there by then.
+    let check = "echo checking\ngrep -c '\"statement\": \"the page is built\"' ../.anamnesis.json\ntest -e built\n";
+    fs::write(home.join("Shop/check.sh"), check).unwrap();
+    let line = "ana try 70% ' the page is built ' -- sh check.sh";
+    let (code, out, err) = typed(&home, "Shop", &[], line);
+    assert_eq!((code, err.as_str()), (1, ""), "{out}");
+    let id = added(&out);
+    let lines: Vec<&str> = out.lines().collect();
+    let first = format!("added [{id}]  70%  \"the page is built\"");
+    assert_eq!(lines[..3], [&first, "checking", "1"]);
+    let verdict = format!("[{id}] resolved FALSE.  you said 70%  →  Brier 0.490");
+    assert!(lines[3].starts_with(&verdict), "{out}");
+    assert!(
+        lines[4].starts_with("  graded from `sh check.sh` exiting 1, the command you pinned"),
+        "{out}"
+    );
+    assert_eq!(lines.len(), 5, "{out}");
+    let c = claim(&ledger, &id);
+    assert_eq!(c["check"], "sh check.sh");
+    assert_eq!(c["forecasts"][0]["prob"], 0.7);
+    assert_eq!(c["resolution"]["resolved_by"], "auto");
+    assert_eq!(c["tags"], serde_json::json!(["project:shop"]));
+    let day = |k: &str| c[k].as_str().unwrap()[..10].to_string();
+    assert_eq!(day("resolve_by"), day("created_at"));
+
+    // The next time it is another question, and a machine reads the same.
+    fs::write(home.join("Shop/built"), "").unwrap();
+    let (code, out, _) = typed(&home, "Shop", &[], &line.replace("try", "--json try"));
+    assert_eq!(code, 0, "{out}");
+    let reply = &out[out.find("{\n").unwrap_or_else(|| panic!("{out}"))..];
+    let reply: serde_json::Value = serde_json::from_str(reply).unwrap();
+    assert!(out.starts_with("checking\n"), "{out}");
+    let second = &claims(&ledger)[1];
+    assert_eq!(
+        (&reply["id"], &reply["outcome"]),
+        (&second["id"], &true.into())
+    );
+    assert_eq!(second["resolution"]["outcome"], "true");
+    let (_, _, err) = typed(&home, "Shop", &[], &line.replace("70%", "1"));
+    assert!(err.contains("100% is certainty"), "{err}");
+    let _ = fs::remove_dir_all(&home);
+}
+
+/// A test run is one by its command, which says the kind of claim it is, and `--fails` turns it round.
+#[test]
+fn a_test_run_in_one_line_is_tagged_as_one_and_may_be_meant_to_fail() {
+    let home = shop("trykind");
+    let ledger = home.join(".anamnesis.json");
+    ends(&home, "pytest-1fail-3pass", 1);
+    let (code, out, _) = typed(
+        &home,
+        "Shop",
+        &[],
+        "ana try .95 'without the fix the new test fails' --fails --tags kind:audited,project:till -- nice pytest -k 'not slow' 2>&1 | tail -3",
+    );
+    assert_eq!(code, 0, "the pipe's");
+    assert!(
+        out.contains("] resolved TRUE: it was to fail, and it did.  you said 95%"),
+        "{out}"
+    );
+    let c = &claims(&ledger)[0];
+    assert_eq!(c["check_fails"], "nice pytest -k 'not slow'");
+    let tags = ["kind:tests-fail", "kind:audited", "project:till"];
+    assert_eq!(c["tags"], serde_json::json!(tags));
+
+    ends(&home, "pytest-3pass", 0);
+    let (code, ..) = typed(&home, "Shop", &[], "ana try .9 'all pass' -- pytest");
+    assert_eq!(code, 0);
+    let c = &claims(&ledger)[1];
+    assert_eq!(
+        c["tags"],
+        serde_json::json!(["kind:tests-pass", "project:shop"])
+    );
+    assert_eq!(c["horizon_days"], 1);
+    // In a folder of a repository the project is the repository.
+    for dir in ["Shop/.git", "Shop/app/web"] {
+        fs::create_dir_all(home.join(dir)).unwrap();
+    }
+    typed(&home, "Shop/app/web", &[], "ana try .9 'x' -- pytest");
+    assert_eq!(claims(&ledger)[2]["tags"], c["tags"]);
+    let _ = fs::remove_dir_all(&home);
+}
+
+/// What `ana add` only remarks on is refused here, since the answer would come in the same breath.
+#[test]
+fn a_line_that_would_be_graded_wrongly_or_not_at_all_does_nothing() {
+    let home = shop("trynot");
+    let ledger = home.join(".anamnesis.json");
+    ends(&home, "pytest-1fail-3pass", 1);
+    fs::write(home.join("Shop/mark.sh"), "touch ran\n").unwrap();
+    fs::write(home.join("pytest"), "#!/bin/sh\ntouch ran\n").unwrap();
+    for (line, why) in [
+        (
+            "ana try 0.9 'without the fix the new test fails' -- pytest -q",
+            "your sentence says it fails, but without --fails",
+        ),
+        (
+            "ana try 0.9 'the suite passes' --fails -- pytest -q",
+            "your sentence says it passes, but with --fails",
+        ),
+        ("ana try 0.9 'x' -- sh mark.sh --fails", "before the `--`"),
+        ("ana try 0.9 'x' -- true", "`true` settles nothing"),
+        (
+            "ana try 0.9 'x' -- sh -c 'pytest | tail -1'",
+            "`tail` hides",
+        ),
+        (
+            "ana try 0.9 'x' -- CI=1 sh mark.sh",
+            "`env CI=1 sh mark.sh`",
+        ),
+        (
+            "ana try 0.9 ' ' -- sh mark.sh",
+            "statement must not be empty",
+        ),
+        ("ana try 85 'x' -- sh mark.sh", "for 85 percent write 85%"),
+        ("ana try 'x' 0.9 -- sh mark.sh", "'x' is not a probability"),
+        ("ana try 0.9 'x' sh mark.sh", "-- <COMMAND>..."),
+        ("ana try 0.9 'x'", "<COMMAND>..."),
+    ] {
+        let (code, out, err) = typed(&home, "Shop", &[], line);
+        assert!(code != 0 && out.is_empty(), "{line}: {code} {out}");
+        assert!(err.contains(why), "{line}: {err}");
+        assert!(!err.contains("--check"), "{line} has no such switch: {err}");
+        assert!(!ledger.exists(), "{line} was logged");
+        assert!(!home.join("Shop/ran").exists(), "{line} was run");
+    }
+
+    // That a program is not there shows only when it is started, and nothing was found out by it.
+    let (code, _, err) = typed(
+        &home,
+        "Shop",
+        &[],
+        "ana try 0.9 'x' -- no_such_program_xyz -q",
+    );
+    assert_eq!(code, 1);
+    assert!(
+        err.contains("could not start `no_such_program_xyz`"),
+        "{err}"
+    );
+    assert!(err.ends_with("] was taken out again.\n"), "{err}");
+    assert_eq!(claims(&ledger), [] as [serde_json::Value; 0]);
+    let _ = fs::remove_dir_all(&home);
+}
+
+/// After a run without an answer the same line is typed again: it is the same question, still open.
+#[test]
+fn the_same_line_again_settles_the_claim_that_a_run_left_open() {
+    let home = shop("tryagain");
+    let ledger = home.join(".anamnesis.json");
+    let all =
+        |prob: &str| format!("ana try {prob} 'all pass' -- pytest -k 'it is \"slow\" & not $x'");
+    ends(&home, "pytest-k-no-match", 5);
+    let (code, out, err) = typed(&home, "Shop", &[], &all("0.9"));
+    assert_eq!(code, 5);
+    let id = added(&out);
+    // The way on is a line that a shell takes as it stands.
+    let again = format!("ana run {id} -- pytest -k 'it is \"slow\" & not $x'");
+    assert!(
+        err.ends_with(&format!(
+            "so [{id}] was not graded. It is still open: type the same line again, or `{again}`.\n"
+        )),
+        "{err}"
+    );
+    let (code, out, err) = typed(&home, "Shop", &[], &again.replace("run", "--json run"));
+    assert_eq!(code, 5, "{err}");
+    let reply: serde_json::Value = serde_json::from_str(&out[out.find("{\n").unwrap()..]).unwrap();
+    let none = serde_json::json!({"id": id, "outcome": null, "exit_code": 5});
+    assert_eq!(reply, none);
+    // So does an `ana run`, and it writes nothing where it found nothing out.
+    let before = fs::read(&ledger).unwrap();
+    typed(&home, "Shop", &[], &again);
+    assert_eq!(fs::read(&ledger).unwrap(), before);
+
+    // Said with another probability, it is a revision. The first is the one that counts.
+    ends(&home, "pytest-1fail-3pass", 1);
+    let (code, out, _) = typed(&home, "Shop", &[], &all("0.6"));
+    assert_eq!(code, 1);
+    assert!(
+        out.starts_with(&format!(
+            "[{id}] is still open from before, and this run may settle it (90% → 60%)\n"
+        )),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!("[{id}] resolved FALSE.  you said 90%")),
+        "{out}"
+    );
+    let probs = |c: &serde_json::Value| -> Vec<f64> {
+        let all = c["forecasts"].as_array().unwrap().iter();
+        all.map(|f| f["prob"].as_f64().unwrap()).collect()
+    };
+    let all_claims = claims(&ledger);
+    assert_eq!(
+        (all_claims.len(), probs(&all_claims[0])),
+        (1, vec![0.9, 0.6])
+    );
+
+    // Now it has its answer. Another sentence, command, way to end, or project asks something else.
+    let open = "ana try 0.9 'all pass' -- pytest -q";
+    ends(&home, "pytest-k-no-match", 5);
+    typed(&home, "Shop", &[], open);
+    typed(&home, "Shop", &[], open);
+    assert_eq!(claims(&ledger).len(), 2, "the same line, the same claim");
+    assert_eq!(probs(&claims(&ledger)[1]), [0.9], "nothing was revised");
+    fs::create_dir(home.join("Till")).unwrap();
+    for (n, (dir, line)) in [
+        ("Shop", "ana try 0.9 'all pass now' -- pytest -q"),
+        ("Shop", "ana try 0.9 'all pass' -- pytest -qq"),
+        (
+            "Shop",
+            "ana try 0.9 'one of them fails' --fails -- pytest -q",
+        ),
+        ("Till", open),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        typed(&home, dir, &[], line);
+        assert_eq!(claims(&ledger).len(), n + 3, "{dir}: {line}");
+    }
+
+    // The same words the other way round, where the kind of the claim does not tell them apart.
+    fs::write(home.join("Shop/stop.sh"), "kill -9 $$\n").unwrap();
+    let stop = "ana try 0.9 'it stops' -- sh stop.sh";
+    let round = stop.replace(" -- ", " --fails -- ");
+    for (line, n) in [(stop, 7), (&round, 8), (stop, 8), (&round, 8)] {
+        let (code, _, err) = typed(&home, "Shop", &[], line);
+        assert!(code != 0 && err.contains("ended by a signal"), "{err}");
+        assert_eq!(claims(&ledger).len(), n, "{line}");
+    }
+    // A program that has gone since leaves the older claim where it is.
+    fs::write(home.join("Shop/gone.sh"), "#!/bin/sh\nkill -9 $$\n").unwrap();
+    let gone = "chmod +x gone.sh; ana try 0.9 'it goes' -- ./gone.sh";
+    typed(&home, "Shop", &[], gone);
+    fs::remove_file(home.join("Shop/gone.sh")).unwrap();
+    let (_, _, err) = typed(&home, "Shop", &[], gone);
+    let id = claims(&ledger)[8]["id"].as_str().unwrap().to_string();
+    assert!(err.contains("could not start `./gone.sh`"), "{err}");
+    assert!(err.contains(&format!("[{id}] is still open")), "{err}");
+    // One that was voided is not asked again, nor is yesterday's.
+    let text = fs::read_to_string(&ledger).unwrap();
+    let mut all: serde_json::Value = serde_json::from_str(&text).unwrap();
+    all["claims"][6]["resolve_by"] = "2026-01-02".into();
+    fs::write(&ledger, all.to_string()).unwrap();
+    let last = claims(&ledger)[7]["id"].as_str().unwrap().to_string();
+    typed(&home, "Shop", &[], &format!("ana void {last} --reason x"));
+    for (line, n) in [(stop, 10), (&round, 11)] {
+        typed(&home, "Shop", &[], line);
+        assert_eq!(claims(&ledger).len(), n, "{line}");
+    }
+    let _ = fs::remove_dir_all(&home);
+}
+
+/// The hooks read the agent's ledger. A plugin's user has set no variable that points the command
+/// line there, so what an agent logged from its shell went to the person's, and a claim pinned over
+/// MCP could not be settled at all: `ana run` found no such id.
+#[test]
+fn in_claude_code_it_goes_to_the_ledger_that_the_hooks_read() {
+    let home = shop("tryhere");
+    let (person, agent) = (
+        home.join(".anamnesis.json"),
+        home.join(".anamnesis/agent.json"),
+    );
+    ends(&home, "pytest-3pass", 0);
+    let line = "ana try 0.9 'all pass' -- pytest -q";
+    let session = [("CLAUDECODE", "1"), ("CLAUDE_CODE_SESSION_ID", "s-1")];
+    let (code, _, err) = typed(&home, "Shop", &session, line);
+    assert_eq!((code, person.exists()), (0, false), "{err}");
+    let c = &claims(&agent)[0];
+    let day = &c["created_at"].as_str().unwrap()[..10];
+    let ours = [
+        "who:claude",
+        "kind:tests-pass",
+        "project:shop",
+        &format!("session:{day}"),
+    ];
+    assert_eq!(c["tags"], serde_json::json!(ours));
+    assert_eq!(c["origin"]["session"], "s-1");
+    // An older one does not say which session it is.
+    let theirs = "ana try 0.9 'all pass' --tags who:reviewer,model:m-1 -- pytest -q";
+    typed(&home, "Shop", &session[..1], theirs);
+    let tags = &claims(&agent)[1]["tags"];
+    let want = [ours[1], ours[2], ours[3], "who:reviewer", "model:m-1"];
+    assert_eq!(*tags, serde_json::json!(want));
+    typed(&home, "Shop", &session[1..], theirs);
+    assert_eq!((claims(&agent).len(), person.exists()), (3, false));
+    // An empty variable is as good as none.
+    let empty = [("CLAUDECODE", ""), ("CLAUDE_CODE_SESSION_ID", "")];
+    typed(&home, "Shop", &empty, line);
+    assert_eq!(claims(&agent).len(), 3);
+    assert_eq!(claims(&person)[0]["tags"], serde_json::json!(ours[1..3]));
+    fs::remove_file(&person).unwrap();
+
+    // A ledger that is named is the one.
+    let own = home.join("own.json").display().to_string();
+    typed(
+        &home,
+        "Shop",
+        &session,
+        &line.replace("try", &format!("--data {own} try")),
+    );
+    let named = [&session[..], &[("ANAMNESIS_DATA", own.as_str())]].concat();
+    typed(&home, "Shop", &named, line);
+    assert_eq!(claims(Path::new(&own)).len(), 2);
+    assert_eq!((claims(&agent).len(), person.exists()), (3, false));
+
+    // A claim that was pinned over MCP is found from any shell.
+    let predict = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"predict","arguments":{"statement":"all pass","prob":0.8,"by":"2099-01-01","check":"pytest -q"}}}"#;
+    let r = mcp(&agent, &[predict.to_string()]);
+    let id = r[0]["result"]["structuredContent"]["id"].as_str().unwrap();
+    let run = format!("ana run {id} -- pytest -q");
+    let (code, _, err) = typed(&home, "Shop", &[], &run);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(outcome(&agent, id).as_deref(), Some("true"));
+    // One that is nowhere is said to be nowhere, and `--data` looks into that file alone.
+    let (_, _, err) = typed(&home, "Shop", &[], "ana run 123abc -- pytest -q");
+    assert!(err.contains("no claim matches"), "{err}");
+    let elsewhere = format!("ana --data {own} run {id} -- pytest -q");
+    let (_, _, err) = typed(&home, "Shop", &[], &elsewhere);
+    assert!(err.contains("no claim matches"), "{err}");
+    let _ = fs::remove_dir_all(&home);
+}
+
+/// Two agents may type the same line at the same time, each in a worktree of its own. The second would
+/// have been graded by the first one's code, or not at all.
+#[test]
+fn the_same_line_typed_while_the_first_still_runs_is_a_claim_of_its_own() {
+    let home = shop("trytwice");
+    let ledger = home.join(".anamnesis.json");
+    let wait = "while ! test -e \"$HOME/go\"; do sleep 0.02; done\ntest -e fixed\n";
+    for dir in ["Shop", "wt"] {
+        fs::create_dir_all(home.join(dir)).unwrap();
+        fs::write(home.join(dir).join("wait.sh"), wait).unwrap();
+    }
+    fs::write(home.join("wt/fixed"), "").unwrap();
+    let line = "ana try 0.9 'all pass' --tags project:shop -- sh wait.sh";
+    let mut running = Vec::new();
+    for (n, dir) in ["Shop", "wt"].into_iter().enumerate() {
+        let here = home.clone();
+        running.push(std::thread::spawn(move || typed(&here, dir, &[], line)));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !ledger.exists() || claims(&ledger).len() <= n {
+            assert!(Instant::now() < deadline, "no claim of its own in {dir}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    fs::write(home.join("go"), "").unwrap();
+    let ended: Vec<i32> = running.into_iter().map(|t| t.join().unwrap().0).collect();
+    assert_eq!(ended, [1, 0]);
+    let outcomes: Vec<_> = claims(&ledger)
+        .iter()
+        .map(|c| c["resolution"]["outcome"].clone())
+        .collect();
+    assert_eq!(outcomes, ["false", "true"]);
+
+    // One that was stopped has no answer either, and can be asked again.
+    let line = "ana try 0.9 'it ends' -- sh -c 'kill -9 $$'";
+    for _ in 0..2 {
+        let (code, _, err) = typed(&home, "Shop", &[], line);
+        assert_eq!(code, 1);
+        assert!(err.contains("ended by a signal"), "{err}");
+        assert!(err.contains("type the same line again"), "{err}");
+    }
+    assert_eq!(claims(&ledger).len(), 3);
+    let _ = fs::remove_dir_all(&home);
+}
+
+/// A pattern is replaced by the names of the files before `ana` sees it, and a list of forty is a
+/// command like any other. Nothing in it is taken apart again.
+#[test]
+fn what_the_shell_made_of_the_command_is_what_is_pinned() {
+    let home = shop("trylong");
+    let ledger = home.join(".anamnesis.json");
+    ends(&home, "pytest-3pass", 0);
+    let tests = home.join("Shop/tests");
+    fs::create_dir(&tests).unwrap();
+    for n in 10..50 {
+        fs::write(tests.join(format!("test_{n}_of_the_page.py")), "").unwrap();
+    }
+    let line =
+        "ana try 0.9 'all pass' -- pytest tests/*.py -k \"it's a\\\\b & \\$x\" --opt=ü '' 2>&1";
+    let (code, out, _) = typed(&home, "Shop", &[], line);
+    assert_eq!(code, 0, "{out}");
+    let c = &claims(&ledger)[0];
+    let check = c["check"].as_str().unwrap();
+    assert!(check.len() > 1000, "{check}");
+    let last = "_49_of_the_page.py -k 'it'\\''s a\\b & $x' --opt=ü ''";
+    assert!(check.ends_with(last), "{check}");
+    // It says what was typed, to a shell too.
+    let show = format!("printf '%s\\n' {check}");
+    let o = Command::new("sh").args(["-c", &show]).output().unwrap();
+    let words = text(&o).0;
+    let words: Vec<&str> = words.lines().collect();
+    assert_eq!(words.len(), 45, "{words:?}");
+    assert_eq!(words[41..], ["-k", "it's a\\b & $x", "--opt=ü", ""]);
+
+    // A script is a test run if there is one in it.
+    let line = "ana try 0.9 'all pass' -- bash -c 'cd tests && pytest'";
+    typed(&home, "Shop", &[], line);
+    assert_eq!(claims(&ledger)[1]["tags"][0], "kind:tests-pass");
+    let _ = fs::remove_dir_all(&home);
+}
+
+/// The hooks and the MCP tools name claims by their ids, all of the agent's ledger. In a shell where
+/// nothing says where that is, "no claim matches" was the answer to each of them.
+#[test]
+fn a_claim_is_found_by_its_id_in_the_agents_ledger_too() {
+    let home = shop("ids");
+    let (person, agent) = (
+        home.join(".anamnesis.json"),
+        home.join(".anamnesis/agent.json"),
+    );
+    fs::create_dir(home.join(".anamnesis")).unwrap();
+    let log = |ledger: &Path, statement: &str| -> String {
+        let (out, _) = text(&ana(ledger, &["add", statement, "--prob", "0.8"]));
+        added(&out)
+    };
+    let theirs = log(&agent, "the agent's");
+    let gone = log(&agent, "the agent's other");
+    let mine = log(&person, "the person's");
+    let ana = |line: &str| {
+        let (code, out, err) = typed(&home, "Shop", &[], &format!("ana {line}"));
+        assert_eq!(code, 0, "{line}: {err}");
+        out
+    };
+    assert!(ana(&format!("show {theirs}")).contains("the agent's"));
+    ana(&format!("update {} --prob 0.6", &theirs[..4]));
+    ana(&format!("amend {theirs} --tags kind:estimate"));
+    ana(&format!("resolve {theirs} yes"));
+    ana(&format!("void {gone} --reason 'cannot be known'"));
+    let c = claim(&agent, &theirs);
+    assert_eq!(c["forecasts"].as_array().unwrap().len(), 2);
+    assert_eq!(c["tags"], serde_json::json!(["kind:estimate"]));
+    assert_eq!(c["resolution"]["outcome"], "true");
+    assert!(claim(&agent, &gone)["void"].is_object());
+    // The person's own come first, and nothing of theirs went anywhere else.
+    ana(&format!("resolve {mine} no"));
+    assert_eq!(outcome(&person, &mine).as_deref(), Some("false"));
+    assert_eq!((claims(&person).len(), claims(&agent).len()), (1, 2));
+    // `ana list` is theirs alone.
+    assert!(!ana("list").contains("the agent's"));
+    // Of an id that both ledgers have, the person's claim is meant.
+    let both = fs::read_to_string(&agent).unwrap().replace(&gone, &mine);
+    fs::write(&agent, both).unwrap();
+    assert!(ana(&format!("show {mine}")).contains("the person's"));
+    let _ = fs::remove_dir_all(&home);
+}

@@ -13,9 +13,11 @@ learn *how sure to be*. You are that agent. Use it on yourself.
 At the start of a non-trivial task, and whenever you make a falsifiable claim you
 are not certain of. The high-value ones:
 
-- **`kind:tests-pass`** — "the tests/build will pass first try" (`--prob`).
-- **`kind:tests-fail`** — "without the fix the new test fails" (`--prob`, with
-  `--check "<command>" --fails`).
+- **`kind:tests-pass`** — "the tests/build will pass first try". Not with `/predict`: type
+  `ana try P "<what you expect>" -- <the test command>`, which predicts, runs and grades in one
+  line.
+- **`kind:tests-fail`** — "without the fix the new test fails": the same with `--fails` before
+  the `--`.
 - **`kind:estimate`** — effort: "≤ N tool calls", "under an hour" (`--interval`).
 - **`kind:bug-hypothesis`** — "the bug is in X" (`--prob`).
 - **`kind:approach`** — "this approach will work" (`--prob`).

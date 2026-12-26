@@ -102,25 +102,26 @@ fn it_does_nothing_unless_it_is_switched_on() {
 }
 
 #[test]
-fn the_first_bare_test_run_is_denied_with_the_exact_commands_and_the_second_is_allowed() {
+fn the_first_bare_test_run_is_denied_with_the_line_to_type_and_the_second_is_allowed() {
     let s = setup("deny");
     let out = hook(&s, "pre-tool", &payload("sess", "cargo test"), true);
     let reason =
         denied(&out).unwrap_or_else(|| panic!("the first bare test run must be denied:\n{out}"));
     for must in [
-        "ana add",
-        "--check",
-        "kind:tests-pass",
-        "ana run",
-        "--prob",
-        "cargo test",
+        "\n  ana try PROB \"<what you expect>\" -- cargo test\n",
+        "PROB is your honest probability",
+        "--fails",
         "Nothing was run",
+        "before the run",
     ] {
         assert!(
             reason.contains(must),
             "the reminder must say {must:?}:\n{reason}"
         );
     }
+    // A number in the example would be the number everybody gives.
+    assert!(!reason.contains("0."), "{reason}");
+    assert!(reason.len() < 600, "{}: {reason}", reason.len());
 
     // Said once. A model that ignores it is not nagged, and the run goes ahead.
     let again = hook(&s, "pre-tool", &payload("sess", "cargo test"), true);
@@ -206,8 +207,7 @@ fn a_piped_or_chained_test_run_is_recognised_and_the_plain_command_suggested() {
         true,
     );
     let reason = denied(&out).expect("a piped test run is a test run");
-    assert!(reason.contains("--check \"cargo test\""), "{reason}");
-    assert!(reason.contains("-- cargo test"), "{reason}");
+    assert!(reason.contains("\" -- cargo test\n"), "{reason}");
     assert!(
         !reason.contains("tail"),
         "the pipe is not part of what gets pinned: {reason}"
@@ -237,7 +237,7 @@ fn a_prediction_already_logged_but_not_run_through_ana_run_is_pointed_at_ana_run
             denied(&out).expect("it logged the claim but is about to run the bare command");
         assert!(reason.contains("ana run pin001 -- cargo test"), "{reason}");
         assert!(
-            !reason.contains("ana add"),
+            !reason.contains("ana try") && !reason.contains("ana add"),
             "it already logged one: {reason}"
         );
         assert_eq!(log(&s)[n]["action"], "denied_unrun_pin");
@@ -256,7 +256,7 @@ fn a_prediction_already_logged_but_not_run_through_ana_run_is_pointed_at_ana_run
     .unwrap();
     let reason = denied(&hook(&s, "pre-tool", &payload("u2", "cargo test"), true)).unwrap();
     assert!(
-        reason.contains("ana add"),
+        reason.contains("ana try"),
         "a stale pin must not count: {reason}"
     );
     let _ = fs::remove_dir_all(&s.dir);
@@ -485,15 +485,27 @@ fn ana_run_is_counted_in_any_segment_and_behind_wrappers() {
         "S=/tmp/x\nana run abc123 -- cargo test\necho done",
         "timeout 900 ana run abc123 -- cargo test",
         "pgrep -c cargo; (ana run 7c758b -- env CARGO_BUILD_JOBS=3 nice -n 19 cargo test)",
+        "cd /w && ana try 0.8 \"suite passes\" -- cargo test 2>&1 | tail -3",
+        // A sentence may hold what else would end the words of `ana`.
+        "ana try 0.8 \"lint && tests pass -- all of them; it's a run\" --fails -- cargo test",
+        "ana --data x.json try 0.8 'a -- \"b\" c' --tags kind:audited -- nice pytest -k 'x -- y'",
+        r#"ana try 0.8 "says \" -- \" and passes" -- cargo test"#,
+        r"ana try 0.8 'reads C:\' -- cargo test",
+        "ana try 0.8 i-- -- cargo test",
     ] {
         let out = hook(&s, "pre-tool", &payload("s", cmd), true);
         assert!(out.trim().is_empty(), "{cmd}: {out}");
     }
     let l = log(&s);
-    assert_eq!(l.len(), 7, "{l:?}");
+    assert_eq!(l.len(), 13, "{l:?}");
     assert!(l.iter().all(|r| r["action"] == "ana_run"), "{l:?}");
-    assert_eq!(l[1]["runner"], "pytest");
-    assert_eq!(l[2]["runner"], "cargo");
+    let runners = [
+        "pytest", "cargo", "cargo", "cargo", "cargo", "cargo", "cargo", "cargo", "pytest", "cargo",
+        "cargo", "cargo",
+    ];
+    for (line, runner) in l[1..].iter().zip(runners) {
+        assert_eq!(line["runner"], runner, "{line}");
+    }
     let _ = fs::remove_dir_all(&s.dir);
 }
 
@@ -603,7 +615,7 @@ fn a_virtualenv_pytest_is_a_test_run_and_the_pin_keeps_its_path() {
     ))
     .expect("a virtualenv pytest is a test run");
     assert!(
-        reason.contains("--check \".venv/bin/python -m pytest -q\""),
+        reason.contains("\" -- .venv/bin/python -m pytest -q\n"),
         "{reason}"
     );
     assert_eq!(log(&s)[0]["runner"], "pytest");
@@ -629,11 +641,18 @@ fn what_the_reminder_says_to_pin_is_the_run_alone_and_can_be_pinned() {
         ("pytest -q>out.txt", "pytest -q"),
         ("pytest -q # as before", "pytest -q"),
         ("pytest -k a#b", "pytest -k a#b"),
-        // What no `--check` could hold, or not between double quotes, is left to the agent.
-        ("pytest ~/app/tests", "<the plain test command>"),
-        ("pytest $T", "<the plain test command>"),
-        ("npx jest -t \"a b\"", "<the plain test command>"),
+        // The shell that is given the line does with these what it did before.
+        ("pytest ~/app/tests", "pytest ~/app/tests"),
+        ("(pytest $T)", "pytest $T"),
+        ("npx jest -t \"a b\" > out", "npx jest -t \"a b\""),
+        ("T=a; pytest $T", "pytest a"),
+        // What was not taken from the command whole, or holds a mark that is not passed on as it is,
+        // is left to the agent.
         ("npx jest -t 'a > b'", "<the plain test command>"),
+        ("npx jest -t 'a  b'", "<the plain test command>"),
+        ("pytest -k 'not (slow)'", "<the plain test command>"),
+        ("pytest -k 'a\\\nb'", "<the plain test command>"),
+        ("sh -c 'pytest; true'", "pytest"),
         (
             &format!("pytest {}", "tests/a.py ".repeat(12)),
             "<the plain test command>",
@@ -644,10 +663,10 @@ fn what_the_reminder_says_to_pin_is_the_run_alone_and_can_be_pinned() {
     {
         let call = payload(&format!("s{i}"), cmd);
         let reason = denied(&hook(&s, "pre-tool", &call, true)).expect(cmd);
-        let said = reason.split("--check \"").nth(1).unwrap();
-        let said = said.split('"').next().unwrap();
+        let said = reason.split("\"<what you expect>\" -- ").nth(1).unwrap();
+        let said = said.lines().next().unwrap();
         assert_eq!(said, pin, "{cmd}");
-        if pin.starts_with('<') {
+        if pin.contains(['<', '~', '$']) {
             continue;
         }
         let o = Command::new(ANA)
@@ -656,6 +675,58 @@ fn what_the_reminder_says_to_pin_is_the_run_alone_and_can_be_pinned() {
             .output()
             .unwrap();
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    }
+    let _ = fs::remove_dir_all(&s.dir);
+}
+
+/// Once its two blanks are filled in, the line in a refusal does what was refused.
+#[cfg(unix)]
+#[test]
+fn the_line_in_a_refusal_can_be_typed_as_it_stands() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = setup("typed");
+    for name in ["cargo", "pytest", "npx"] {
+        let program = s.dir.join(name);
+        fs::write(&program, "#!/bin/sh\necho \"$# words\"\nexit 3\n").unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let bin = std::path::Path::new(ANA).parent().unwrap().display();
+    let path = format!("{bin}:{}:/usr/bin:/bin", s.dir.display());
+    let ledger = s.dir.join("l.json");
+    for (n, (cmd, ran, check)) in [
+        ("cargo test 2>&1 | tail -5", 1, "cargo test"),
+        (
+            "cd app && npx jest -t \"it's \\$5 & more\" > out",
+            3,
+            "npx jest -t 'it'\\''s $5 & more'",
+        ),
+        ("pytest $T -k 'not slow'", 4, "pytest a b -k 'not slow'"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let reason = denied(&hook(&s, "pre-tool", &payload(cmd, cmd), true)).expect(cmd);
+        let line = reason
+            .lines()
+            .find(|l| l.starts_with("  ana try "))
+            .unwrap();
+        let line = line
+            .replace("PROB", "0.8")
+            .replace("<what you expect>", "it passes");
+        let o = Command::new("sh")
+            .args(["-c", &line])
+            .env("PATH", &path)
+            .env("T", "a b")
+            .env("ANAMNESIS_DATA", &ledger)
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&o.stdout);
+        assert_eq!(o.status.code(), Some(3), "{line}: {out}");
+        assert!(out.contains(&format!("\n{ran} words\n")), "{line}: {out}");
+        let l: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&ledger).unwrap()).unwrap();
+        assert_eq!(l["claims"][n]["check"], check, "{line}");
+        assert_eq!(l["claims"][n]["statement"], "it passes");
     }
     let _ = fs::remove_dir_all(&s.dir);
 }

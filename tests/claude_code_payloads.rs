@@ -1385,6 +1385,48 @@ fn every_due_claim_of_a_project_gets_its_turn() {
     let _ = fs::remove_dir_all(&s.dir);
 }
 
+/// A claim is tagged with the folder of its repository, and a session may stand in a folder below it, or
+/// in a worktree of it with another name. There nothing was ever due.
+#[test]
+fn what_is_due_in_a_repository_is_due_in_its_subfolders_and_worktrees() {
+    let s = setup("below");
+    pinned_runs(&s, "npm test", &[(0.7, "true"); 14]);
+    let mut v: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&s.ledger).unwrap()).unwrap();
+    v["claims"].as_array_mut().unwrap().push(serde_json::json!({
+        "id": "due1", "statement": "the export writes the header once", "kind": "binary",
+        "created_at": "2026-01-01T00:00:00Z", "resolve_by": "2026-01-02", "tags": ["project:project"],
+        "forecasts": [{"at": "2026-01-01T00:00:00Z", "prob": 0.7}]
+    }));
+    fs::write(&s.ledger, v.to_string()).unwrap();
+    let (repo, tree) = (s.dir.join("Project"), s.dir.join("fix"));
+    let gitdir = repo.join(".git/worktrees/fix");
+    for dir in [
+        &gitdir,
+        &repo.join("app/web"),
+        &tree,
+        &s.dir.join("other/app"),
+    ] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    // As git writes it, with slashes on Windows too.
+    let gitdir = gitdir.display().to_string().replace('\\', "/");
+    fs::write(tree.join(".git"), format!("gitdir: {gitdir}\n")).unwrap();
+    let at = |event: &str, dir: PathBuf| {
+        let payload = serde_json::json!({"session_id": "b", "cwd": dir});
+        hook(&s, event, &payload.to_string())
+    };
+    for dir in [repo.join("app/web"), tree, repo.clone()] {
+        let out = at("session-start", dir);
+        assert!(out.contains("1 due here"), "{out}");
+        assert!(out.contains("[due1]"), "{out}");
+    }
+    assert_eq!(at("session-start", s.dir.join("other/app")), "");
+    let out = at("stop", repo.join("app"));
+    assert!(out.contains("`npm test` has never failed"), "{out}");
+    let _ = fs::remove_dir_all(&s.dir);
+}
+
 /// Claims pinned to `check` in the fixtures' project, each with its probability and how its run was
 /// graded: `true`, `false`, or `""` for one that was voided without a grade.
 fn pinned_runs(s: &Setup, check: &str, runs: &[(f64, &str)]) {
@@ -1456,6 +1498,7 @@ fn a_check_that_has_never_failed_is_told_to_the_person_and_never_to_the_model() 
         "passed all 14 pinned runs",
         "about 4 of them to fail",
         "1 more got no grade",
+        "ana try PROB \"it fails\" --fails -- <the check>",
     ] {
         assert!(told.contains(part), "no {part:?} in: {told}");
     }
@@ -1785,6 +1828,160 @@ fn the_outcome_line_says_how_a_run_ended_whichever_way_it_was_typed() {
         );
         let _ = fs::remove_dir_all(&s.dir);
     }
+}
+
+/// `ana try` makes its claim in the call that settles it, so the command holds no id, and it cannot
+/// know which model typed it. The log takes the one from what it printed, and the claim the other
+/// from the harness's own record, in an OFF week too.
+#[cfg(unix)]
+#[test]
+fn a_claim_made_and_settled_in_one_line_is_logged_and_gets_its_model() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = setup("one_line");
+    enrol_off_this_week(&s);
+    let fake = s.dir.join("pytest");
+    let script =
+        "#!/bin/sh\nd=$(dirname \"$0\")\ncat \"$d/printed\"\nexit \"$(cat \"$d/code\")\"\n";
+    fs::write(&fake, script).unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    let transcript = s.dir.join("t.jsonl");
+    let says =
+        "{\"type\":\"assistant\",\"message\":{\"model\":\"claude-sonnet-5-5\",\"content\":[]}}\n";
+    fs::write(&transcript, says).unwrap();
+
+    let fixture_session = "00000000-0000-0000-0000-000000000000";
+    let run = |captured: &str,
+               session: &str,
+               args: &str,
+               last: usize|
+     -> (serde_json::Value, serde_json::Value) {
+        let (out, code) = captured_run(captured);
+        fs::write(s.dir.join("printed"), &out).unwrap();
+        fs::write(s.dir.join("code"), code.to_string()).unwrap();
+        let bin = Path::new(ANA).parent().unwrap().display();
+        let command = format!("ana {args} -- pytest -q");
+        let o = Command::new("sh")
+            .args(["-c", &format!("{command} 2>&1")])
+            .env("PATH", format!("{bin}:{}:/usr/bin:/bin", s.dir.display()))
+            .env("CLAUDE_CODE_SESSION_ID", session)
+            .env("ANAMNESIS_DATA", &s.ledger)
+            .output()
+            .unwrap();
+        assert_eq!(o.status.code().map(i64::from), Some(code));
+        let told = String::from_utf8(o.stdout).unwrap();
+        let lines: Vec<&str> = told.trim_end().lines().collect();
+        let seen = lines[lines.len().saturating_sub(last)..].join("\n");
+        // A pipe hides the status.
+        let (command, code) = match last < lines.len() {
+            true => (format!("{command} 2>&1 | tail -{last}"), 0),
+            false => (command, code),
+        };
+        let (event, name) = match code {
+            0 => ("post-tool", "pass_cargo_test"),
+            _ => ("post-tool-failure", "fail_cargo_test_101"),
+        };
+        let mut v: serde_json::Value = serde_json::from_str(&fixture(name)).unwrap();
+        v["transcript_path"] = transcript.to_string_lossy().into();
+        v["tool_input"]["command"] = command.into();
+        if code == 0 {
+            v["tool_response"]["stdout"] = seen.into();
+        } else {
+            v["error"] = format!("Exit code {code}\n{seen}").into();
+        }
+        let printed = hook(&s, event, &v.to_string());
+        assert_eq!(printed.trim(), "", "nothing is said of it");
+        let log = fs::read_to_string(s.dir.join("outcomes.jsonl")).unwrap();
+        let line = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+        let ledger: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&s.ledger).unwrap()).unwrap();
+        (
+            line,
+            ledger["claims"].as_array().unwrap().last().unwrap().clone(),
+        )
+    };
+    let models = |c: &serde_json::Value| -> Vec<String> {
+        let tags = c["tags"].as_array().unwrap().iter();
+        let tags = tags.map(|t| t.as_str().unwrap().to_string());
+        tags.filter(|t| t.starts_with("model:")).collect()
+    };
+    for (captured, last, seen, by) in [
+        ("pytest-3pass", 99, "pass", "runner"),
+        ("pytest-1fail-3pass", 99, "fail", "runner"),
+        // Its first line is cut off, or all but one that says the claim is open.
+        ("pytest-1fail-3pass", 3, "fail", "ana"),
+        ("pytest-k-no-match", 1, "unknown", "none"),
+    ] {
+        let sentence = format!("try 0.8 'a run of {captured} -- {last}'");
+        let (line, c) = run(captured, fixture_session, &sentence, last);
+        assert_eq!(
+            (
+                &line["via"],
+                &line["seen"],
+                &line["seen_by"],
+                &line["claim"]
+            ),
+            (&"ana_run".into(), &seen.into(), &by.into(), &c["id"]),
+            "{captured}: {line}"
+        );
+        assert_eq!(
+            (&line["runner"], &line["arm"]),
+            (&"pytest".into(), &"off".into())
+        );
+        assert_eq!(models(&c), ["model:claude-sonnet-5-5"], "{captured}");
+        assert_eq!(c["statement"], format!("a run of {captured} -- {last}"));
+    }
+    // One that says its model keeps it, and one of another session is not this model's.
+    let (_, c) = run(
+        "pytest-3pass",
+        fixture_session,
+        "try 0.8 'told' --tags model:m-1",
+        99,
+    );
+    assert_eq!(models(&c), ["model:m-1"]);
+    let (line, c) = run("pytest-3pass", "another", "try 0.8 'elsewhere'", 99);
+    assert_eq!((models(&c).len(), &line["claim"]), (0, &c["id"]));
+
+    // Two claims of this session, of which nothing is known. The line that is typed names the first,
+    // whatever else is printed in brackets.
+    let mut ledger: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&s.ledger).unwrap()).unwrap();
+    let two = ["aaaaaa", "bbbbbb"].map(|id| {
+        let mut all = ledger["claims"].as_array().unwrap().iter();
+        let ours = all.find(|c| c["origin"]["session"] == fixture_session);
+        let mut c = ours.unwrap().clone();
+        c["id"] = id.into();
+        c["tags"] = serde_json::json!(["kind:tests-pass"]);
+        c
+    });
+    ledger["claims"] = two.to_vec().into();
+    let ledger = ledger.to_string();
+    let answer = "[bbbbbb] 3 passed\n[aaaaaa] resolved TRUE.  you said 80%";
+    let begun = "added [aaaaaa]  80%  \"x\"";
+    let run = "ana try 0.8 'x' -- pytest -q";
+    for (command, stdout, named) in [
+        (run.to_string(), answer, true),
+        // What `| head -1` leaves, and a command that Claude Code moved to the background.
+        (format!("{run} | head -1"), begun, true),
+        (format!("sh -c \"cd a && {run}\""), answer, true),
+        // One claim may be another agent's forecast. This one only ran the command.
+        ("ana run \"$ID\" -- pytest -q".into(), answer, false),
+    ] {
+        fs::write(&s.ledger, &ledger).unwrap();
+        let mut v: serde_json::Value = serde_json::from_str(&fixture("pass_cargo_test")).unwrap();
+        v["transcript_path"] = transcript.to_string_lossy().into();
+        v["tool_input"]["command"] = command.clone().into();
+        v["tool_response"]["stdout"] = stdout.into();
+        hook(&s, "post-tool", &v.to_string());
+        let log = fs::read_to_string(s.dir.join("outcomes.jsonl")).unwrap();
+        let line: serde_json::Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+        let after: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&s.ledger).unwrap()).unwrap();
+        let got = [&after["claims"][0], &after["claims"][1]].map(|c| models(c).len());
+        assert_eq!(got, [usize::from(named), 0], "{command}");
+        assert_eq!(line["via"], "ana_run", "{command}");
+        assert_eq!(line["claim"] == "aaaaaa", named, "{command}: {line}");
+    }
+    let _ = fs::remove_dir_all(&s.dir);
 }
 
 /// Write a trial whose current week is OFF: it started this Monday and its one pair
@@ -2203,6 +2400,8 @@ fn an_audited_turn_refuses_a_bare_run_after_an_edit_and_nothing_else() {
         refused.contains("anamnesis audit") && refused.contains(r#""deny""#),
         "{refused}"
     );
+    let line = r#"ana try PROB \"<what you expect>\" --tags kind:audited -- cargo test\n"#;
+    assert!(refused.contains(line), "{refused}");
     assert_eq!(
         pre(Some("1"), "ana run abc123 -- cargo test"),
         "",

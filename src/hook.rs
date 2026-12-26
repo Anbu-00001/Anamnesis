@@ -322,17 +322,20 @@ pub(crate) fn project_slug(cwd: Option<&str>) -> String {
 /// was named. The oldest five used to be named at every start of a session, so one that nobody could
 /// answer any more hid those behind it for good.
 ///
-/// Claims stand in the ledger in the order they were logged and none ever leaves it, so the place of
-/// the last one is known also when it has been settled since.
+/// Claims stand in the ledger in the order they were logged and none that is due leaves it, so the
+/// place of the last one is known also when it has been settled since.
 fn due_in_turn<'a>(
     ledger: &'a Ledger,
     today: NaiveDate,
-    slug: &str,
+    here: &[String],
     last: Option<&str>,
 ) -> Vec<&'a Claim> {
-    let tag = format!("project:{slug}");
+    let is_here = |t: &String| {
+        let project = t.strip_prefix("project:");
+        project.is_some_and(|p| here.iter().any(|h| h == p))
+    };
     let last = last.and_then(|id| ledger.claims.iter().position(|c| c.id == id));
-    let due = |c: &Claim| !c.is_void() && c.is_due(today) && c.tags.contains(&tag);
+    let due = |c: &Claim| !c.is_void() && c.is_due(today) && c.tags.iter().any(is_here);
     let due = ledger.claims.iter().enumerate().filter(|(_, c)| due(c));
     let (named, mut turn): (Vec<_>, Vec<_>) = due.partition(|(at, _)| last >= Some(*at));
     turn.extend(named);
@@ -463,10 +466,10 @@ fn first_stop_of_session(session: &str) -> bool {
 /// What to tell the person about a check of this project that has never failed, where that is odd
 /// ([`crate::check::NeverFailed`]). Once a day each, remembered in a marker file beside the prompt
 /// counters, until it has failed once.
-fn never_failed_here(ledger: &Ledger, slug: &str, today: NaiveDate) -> Option<String> {
+fn never_failed_here(ledger: &Ledger, here: &[String], today: NaiveDate) -> Option<String> {
     let odd = crate::check::never_failed(ledger, today)
         .into_iter()
-        .filter(|c| c.project == slug && c.is_odd())
+        .filter(|c| here.contains(&c.project) && c.is_odd())
         .find(|c| {
             let name = sanitize(&format!("{} {}", c.check, c.project));
             let marker = dirs_counters().map(|d| d.join(format!("{name}.never")));
@@ -483,7 +486,7 @@ fn never_failed_here(ledger: &Ledger, slug: &str, today: NaiveDate) -> Option<St
         n => format!(" {n} more got no grade."),
     };
     Some(format!(
-        "the check `{}` has never failed. It passed all {} pinned runs in this project, though the agent's own numbers expected about {:.0} of them to fail.{ungraded} Perhaps it cannot fail: break something on purpose, run it, and see whether it goes red. (Said once a day until it has failed once; `ana where` lists such checks.)",
+        "the check `{}` has never failed. It passed all {} pinned runs in this project, though the agent's own numbers expected about {:.0} of them to fail.{ungraded} Perhaps it cannot fail. To find out, have the agent break something on purpose and run `ana try PROB \"it fails\" --fails -- <the check>`. (Said once a day until it has failed once; `ana where` lists such checks.)",
         untrusted::line(&odd.check, untrusted::MAX_LINE),
         odd.passes,
         odd.expected
@@ -979,24 +982,22 @@ pub(crate) fn assignment(tok: &str) -> Option<(&str, &str)> {
     ok.then_some((name, value))
 }
 
-/// Whether `cmd` is `ana run ...`, which settles its own claim and needs no nudge.
+/// Whether `cmd` is `ana run ...` or `ana try ...`, which settles its own claim and needs no nudge.
 pub(crate) fn is_ana_run(cmd: &str) -> bool {
-    let toks: Vec<&str> = cmd
-        .rsplit("&&")
-        .next()
-        .unwrap_or("")
-        .split_whitespace()
-        .collect();
-    let is_ana = |t: &str| {
-        let name = t.rsplit(['/', '\\']).next().unwrap_or(t);
-        name == "ana" || name == "ana.exe"
-    };
-    if !toks.first().is_some_and(|t| is_ana(t)) {
-        return false;
+    let last = cmd.rsplit("&&").next().unwrap_or("");
+    ana_call(&last.split_whitespace().collect::<Vec<_>>()).is_some()
+}
+
+/// Which of the two these words call: `ana run ID -- …`, or `ana try …`, which makes the claim too.
+pub(crate) fn ana_call<'a>(toks: &[&'a str]) -> Option<&'a str> {
+    let (first, rest) = toks.split_first()?;
+    let name = first.rsplit(['/', '\\']).next().unwrap_or(first);
+    if name != "ana" && name != "ana.exe" {
+        return None;
     }
     // The subcommand is the first word past the global flags. Taking any later `run` counted
     // `ana add "the suite will run" --prob 0.7` as a pinned run.
-    let mut rest = toks[1..].iter();
+    let mut rest = rest.iter();
     while let Some(t) = rest.next() {
         match *t {
             "--data" => {
@@ -1004,10 +1005,10 @@ pub(crate) fn is_ana_run(cmd: &str) -> bool {
             }
             "--json" => {}
             t if t.starts_with("--data=") => {}
-            t => return t == "run",
+            t => return matches!(t, "run" | "try").then_some(t),
         }
     }
-    false
+    None
 }
 
 /// The exit code Claude Code puts inside a failed call's `error` text, which reads
@@ -1198,15 +1199,11 @@ pub fn answer(
 fn failed_a_test(argv: &[String], facts: &RunFacts) -> bool {
     let words = crate::check::effective(argv);
     let toks: Vec<&str> = words.iter().map(String::as_str).collect();
-    let script = crate::pin::script_at(&toks).and_then(|at| toks.get(at));
     let runner = runner_of(&toks);
-    let tests = runner.is_some()
-        || crate::pin::other_runner(&toks).is_some()
-        || script.is_some_and(|s| crate::pin::runs_in(s).all > 0);
     let known = matches!(runner, Some(Runner::Cargo | Runner::Other)) && !lets_off(&toks);
     let ended = facts.closing.ended();
     let spoke = ended.failed || ended.broke || facts.compile_error;
-    !tests || ended.test_failed || !known && !spoke
+    !crate::check::runs_tests(argv) || ended.test_failed || !known && !spoke
 }
 
 /// What a post-tool event says about the claim it might settle.
@@ -1298,6 +1295,10 @@ pub fn run(event: Event, ledger_path: &std::path::Path) -> Result<(), String> {
     let today = Utc::now().date_naive();
     let cwd = input.get("cwd").and_then(Value::as_str);
     let slug = project_slug(cwd);
+    // A claim is tagged with the folder of its repository, and a session may stand in a folder below
+    // it or in a worktree of it.
+    let mut here = vec![slug.clone()];
+    here.extend(cwd.and_then(|d| crate::pin::repo_of(d.as_ref())));
     // Inside an OFF week of the weekly trial (MEASUREMENT.md, addendum 4) nothing that
     // reaches the model is said; grading and the logs go on as in an ON week.
     let speaks = crate::trial::speaks(ledger_path);
@@ -1432,7 +1433,7 @@ pub fn run(event: Event, ledger_path: &std::path::Path) -> Result<(), String> {
             // Beside the prompt counters: the claim of this project that was named last.
             let turn = dirs_counters().map(|d| d.join(format!("{}.due", sanitize(&slug))));
             let last = turn.as_ref().and_then(|f| std::fs::read_to_string(f).ok());
-            let due = due_in_turn(&ledger, today, &slug, last.as_deref());
+            let due = due_in_turn(&ledger, today, &here, last.as_deref());
             if !due.is_empty() {
                 let (line, named) = due_line(&due, 400);
                 context.push(line);
@@ -1668,7 +1669,7 @@ pub fn run(event: Event, ledger_path: &std::path::Path) -> Result<(), String> {
                     "{overdue} prediction(s) are past their due date (their --by, or 1 to 7 days after they were logged, by kind) and ungraded, which leaves the calibration numbers resting on a self-selected sample. Resolve or void them. (Said once per session.)"
                 ));
             }
-            said.extend(never_failed_here(&ledger, &slug, today));
+            said.extend(never_failed_here(&ledger, &here, today));
             if said.is_empty() {
                 return Ok(());
             }
@@ -1706,11 +1707,6 @@ pub fn run(event: Event, ledger_path: &std::path::Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Resolve open `kind:tests-pass` claims for this project from a command's exit
-/// status, and return the ids that were graded.
-///
-/// Deliberately narrow: only claims explicitly tagged `kind:tests-pass`, only in
-/// this project, and only when the claim was made before the command ran.
 /// How old an unstamped claim may be and still be graded by a test run seen now.
 const AUTO_UNSTAMPED_HOURS: i64 = 12;
 
@@ -1733,6 +1729,50 @@ fn same_session(c: &Claim, session: Option<&str>, now: chrono::DateTime<Utc>) ->
     }
 }
 
+/// How long a hook waits for the ledger.
+fn lock_wait() -> std::time::Duration {
+    std::time::Duration::from_millis(env_usize(
+        "ANAMNESIS_HOOK_LOCK_WAIT_MS",
+        DEFAULT_LOCK_WAIT_MS,
+    ))
+}
+
+/// Tag the claims `ids`, which `ana try` made in this session, with the model that typed it. The
+/// command cannot know that, and the harness's own record can. One that says its model keeps it. A
+/// ledger that is busy or cannot be read is left alone.
+pub(crate) fn name_model(
+    ledger_path: &std::path::Path,
+    session: &str,
+    ids: &[String],
+    model: &str,
+) {
+    let Ok(_guard) = store::lock_within(ledger_path, lock_wait()) else {
+        return;
+    };
+    let Ok(mut ledger) = store::load(ledger_path) else {
+        return;
+    };
+    let mine = |c: &Claim| {
+        let origin = c.extra.get("origin").and_then(|o| o.get("session"));
+        origin.and_then(Value::as_str) == Some(&untrusted::tag(session))
+    };
+    let mut named = false;
+    for c in ledger.claims.iter_mut().filter(|c| ids.contains(&c.id)) {
+        if mine(c) && !c.tags.iter().any(|t| t.starts_with("model:")) {
+            c.tags.push(format!("model:{}", model.to_lowercase()));
+            named = true;
+        }
+    }
+    if named {
+        let _ = store::save(ledger_path, &ledger);
+    }
+}
+
+/// Resolve open `kind:tests-pass` claims for this project from a command's exit
+/// status, and return the ids that were graded.
+///
+/// Deliberately narrow: only claims explicitly tagged `kind:tests-pass`, only in
+/// this project, and only when the claim was made before the command ran.
 fn auto_resolve(
     ledger_path: &std::path::Path,
     slug: &str,
@@ -1741,11 +1781,7 @@ fn auto_resolve(
     exit_code: i64,
     failed: Option<&FailedTests>,
 ) -> Result<Vec<String>, String> {
-    let wait = std::time::Duration::from_millis(env_usize(
-        "ANAMNESIS_HOOK_LOCK_WAIT_MS",
-        DEFAULT_LOCK_WAIT_MS,
-    ));
-    let _guard = store::lock_within(ledger_path, wait).map_err(|e| e.to_string())?;
+    let _guard = store::lock_within(ledger_path, lock_wait()).map_err(|e| e.to_string())?;
     let mut ledger = store::load(ledger_path).map_err(|e| e.to_string())?;
     let now = Utc::now();
     let passed = exit_code == 0;
@@ -2359,7 +2395,10 @@ mod tests {
             claim("elsewhere", "there", serde_json::Value::Null),
         ]}))
         .unwrap();
-        let (lines, _) = due_line(&due_in_turn(&ledger, today_for_test(), "here", None), 400);
+        let (lines, _) = due_line(
+            &due_in_turn(&ledger, today_for_test(), &["here".into()], None),
+            400,
+        );
         assert!(lines.contains("[due]"), "{lines}");
         assert!(!lines.contains("[voided]"), "{lines}");
         assert!(!lines.contains("[elsewhere]"), "{lines}");

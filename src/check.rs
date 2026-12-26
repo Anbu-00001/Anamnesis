@@ -30,6 +30,9 @@ use crate::untrusted;
 
 /// The longest pinned command.
 const MAX_CHECK: usize = 500;
+/// The same for a command that `ana try` is given: where it held a pattern, the shell has put the
+/// names of all the files in its place.
+const MAX_WORDS: usize = 4000;
 /// How long, after the command has exited, to keep waiting for its output to end. A
 /// grandchild that inherited the pipes holds them open for as long as it lives: 8 seconds
 /// for a `sleep 8 &`, forever for a daemon. What has been read by then is what is judged.
@@ -154,6 +157,17 @@ pub(crate) fn effective(words: &[String]) -> Vec<String> {
     toks.into_iter().map(String::from).collect()
 }
 
+/// Whether a command runs tests, as far as its text shows: a runner that is known here, whatever it is
+/// wrapped in, or a script that has one in it.
+pub fn runs_tests(words: &[String]) -> bool {
+    let words = effective(words);
+    let toks: Vec<&str> = words.iter().map(String::as_str).collect();
+    let script = pin::script_at(&toks).and_then(|at| toks.get(at));
+    crate::hook::runner_of(&toks).is_some()
+        || pin::other_runner(&toks).is_some()
+        || script.is_some_and(|s| pin::runs_in(s).all > 0)
+}
+
 /// What hides how a test run ended in the script that `run`, as [`effective`] gives it, hands to a
 /// shell ([`pin::hides_a_run`]). It asks both when the check is pinned and when it is graded.
 pub(crate) fn hidden_by(run: &[String]) -> Option<String> {
@@ -212,10 +226,33 @@ pub(crate) fn alone(s: &str) -> &str {
     }
 }
 
+/// The words of a command as one line, which a shell and [`split_command`] take apart into the same
+/// words again.
+pub fn quoted(words: &[String]) -> String {
+    let plain = |c: char| c.is_alphanumeric() || "_-./:=,+@%".contains(c);
+    let one = |w: &String| {
+        if !w.is_empty() && w.chars().all(plain) {
+            w.clone()
+        } else {
+            format!("'{}'", w.replace('\'', r"'\''"))
+        }
+    };
+    words.iter().map(one).collect::<Vec<_>>().join(" ")
+}
+
 /// A command as it is pinned: trimmed, kept as typed, and refused if it is empty, spans
 /// lines, has an unbalanced quote, is longer than anyone would type, or could never be run as
 /// it stands.
 pub fn pin(raw: &str) -> Result<String, String> {
+    pin_up_to(raw, MAX_CHECK)
+}
+
+/// [`pin`] for a command that a shell has already taken apart.
+pub fn pin_words(words: &[String]) -> Result<String, String> {
+    pin_up_to(&quoted(words), MAX_WORDS)
+}
+
+fn pin_up_to(raw: &str, max: usize) -> Result<String, String> {
     let t = raw.trim();
     if t.is_empty() {
         return Err("a check must name the command that settles the claim".into());
@@ -223,8 +260,8 @@ pub fn pin(raw: &str) -> Result<String, String> {
     if t.chars().any(char::is_control) {
         return Err("a check must be one line".into());
     }
-    if t.chars().count() > MAX_CHECK {
-        return Err(format!("a check is at most {MAX_CHECK} characters"));
+    if t.chars().count() > max {
+        return Err(format!("a check is at most {max} characters"));
     }
     let (words, at) = split(t)?;
     if words.is_empty() {
@@ -250,17 +287,17 @@ pub fn pin(raw: &str) -> Result<String, String> {
         || (VACUOUS_BARE.contains(&program) && (args.is_empty() || constant_test))
     {
         return Err(format!(
-            "--check `{program}` settles nothing: it exits the same way whatever happened. Pin the command that would fail if you were wrong, such as `cargo test`."
+            "`{program}` settles nothing: it exits the same way whatever happened. Pin the command that would fail if you were wrong, such as `cargo test`."
         ));
     }
     if let Some((word, how)) = for_a_shell(t, &words[0], at) {
         return Err(format!(
-            "--check cannot hold `{word}`: that is for a shell, and `ana run` starts the program itself, so the claim could never be settled. {how}"
+            "a check cannot hold `{word}`: that is for a shell, and `ana` starts the program itself, so the claim could never be settled. {how}"
         ));
     }
     if let Some(last) = hidden_by(&run) {
         return Err(format!(
-            "--check settles nothing: a script exits as its last command does, and `{last}` hides how the test run before it ended. Pin the test run by itself, or let the script join two runs with `&&`."
+            "this check settles nothing: a script exits as its last command does, and `{last}` hides how the test run before it ended. Pin the test run by itself, or let the script join two runs with `&&`."
         ));
     }
     Ok(t.to_string())
@@ -562,6 +599,49 @@ mod tests {
         assert_eq!(w(""), Vec::<String>::new());
         assert!(split_command("sh -c 'exit 4").is_err());
         assert!(split_command("echo \"open").is_err());
+    }
+
+    /// `ana try` has the words and not the line, and what it stores is typed again by whoever settles
+    /// the claim later.
+    #[test]
+    fn words_make_a_line_that_comes_apart_into_the_same_words() {
+        for (words, line) in [
+            (&["cargo", "test"][..], "cargo test"),
+            (&["pytest", "-k", "not slow"], "pytest -k 'not slow'"),
+            (&["it's", ""], r"'it'\''s' ''"),
+            (&[r"C:\a b\", "\"x\"", "a\\"], r#"'C:\a b\' '"x"' 'a\'"#),
+            (
+                &["$HOME", "`ls`", "a;b", "*.py", "~", "#1"],
+                "'$HOME' '`ls`' 'a;b' '*.py' '~' '#1'",
+            ),
+            (
+                &["A=b,c", "./x/y-z_1:2@3+4%", "größe"],
+                "A=b,c ./x/y-z_1:2@3+4% größe",
+            ),
+        ] {
+            let words: Vec<String> = words.iter().map(|w| w.to_string()).collect();
+            assert_eq!(quoted(&words), line);
+            assert_eq!(split(line), Ok((words, None)), "a shell changes {line}");
+        }
+        let many = vec!["tests/test_a.py".to_string(); 200];
+        assert!(pin_words(&many).is_ok() && pin(&quoted(&many)).is_err());
+        assert!(pin_words(&vec!["tests/test_a.py".to_string(); 300]).is_err());
+        assert!(pin_words(&["sh".into(), "-c".into(), "a\nb".into()]).is_err());
+    }
+
+    #[test]
+    fn a_command_runs_tests_by_what_it_comes_down_to() {
+        for (cmd, tests) in [
+            ("cargo test", true),
+            ("ctest", true),
+            ("nice env A=1 python -m unittest", true),
+            ("sh -c 'cd a && make test'", true),
+            ("cargo build", false),
+            ("sh -c 'cd a && make'", false),
+            ("sh check.sh", false),
+        ] {
+            assert_eq!(runs_tests(&split_command(cmd).unwrap()), tests, "{cmd}");
+        }
     }
 
     #[test]

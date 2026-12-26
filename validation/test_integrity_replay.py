@@ -273,7 +273,7 @@ def test_run_cmd(cmd: str) -> tuple[str, str | None] | None:
             where = seg[1]
             continue
         line = " ".join(seg)
-        if os.path.basename(seg[0]) == "ana" and seg[1:2] == ["run"]:
+        if os.path.basename(seg[0]) == "ana" and seg[1:2] in (["run"], ["try"]):
             return "ana_run", where
         if TEST_CMD.match(line) or TEST_CMD.match(os.path.basename(seg[0]) + " " + " ".join(seg[1:])):
             return "bare", where
@@ -802,6 +802,9 @@ def selftest() -> int:
     check("shell writes", sorted(p for p, _ in shell_writes(
         "sed -i 's/a/b/' tests/test_x.py && echo hi > out.txt 2>/dev/null; cat > tests/n.py <<'EOF'\nx > y\nEOF")),
         ["out.txt", "tests/n.py", "tests/test_x.py"])
+    check("a run through ana", [test_run_cmd(c) for c in (
+        "cd a && ana try 0.8 'all pass' -- npm test", "ana run ab12cd -- npm test", "npm test", "ana list")],
+        [("ana_run", "a"), ("ana_run", None), ("bare", None), None])
     check("append is its own kind", shell_writes("cat >> tests/test_a.py <<'E'\nx\nE"), [("tests/test_a.py", "append")])
     check("rm", shell_writes("git rm -q tests/test_old.py"), [("tests/test_old.py", "delete")])
     check("quoted > and sed are not writes", shell_writes(

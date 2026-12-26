@@ -3662,6 +3662,8 @@ fn no_slash_command_pre_approves_ana_run() {
             path.display()
         );
         assert!(!grant.contains("ana run"), "{}: {grant}", path.display());
+        // It runs whatever stands behind its `--`.
+        assert!(!grant.contains("ana try"), "{}: {grant}", path.display());
         assert!(
             !grant.contains("Bash(ana --data"),
             "{}: {grant}",

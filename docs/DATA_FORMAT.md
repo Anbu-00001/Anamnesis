@@ -69,6 +69,9 @@ A claim logged from inside Claude Code also carries `origin`: `session` (the ses
 agent's record can be read per session. Nothing renders it, and outside Claude Code it is not
 written. If you share a ledger file, this travels with it.
 
+A claim that `ana try` made has `unanswered` if its command ran without giving an answer: when that
+was, last. The same line typed again that day is then taken for the same question.
+
 A claim, or the file itself, may carry fields a newer version wrote. They are kept
 through a load and a save and written back as they were, so an older `ana` no longer
 erases them (it used to, silently). A field nested inside a forecast, a resolution or a

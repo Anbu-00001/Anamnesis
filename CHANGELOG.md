@@ -7,6 +7,13 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Added
 
+- **`ana try`, which predicts and runs in one line.** `ana try 0.8 "all tests pass" -- cargo test`
+  logs the prediction, runs the command, and grades the prediction from the command's exit status.
+  It took two commands before, with four tags to write and an id to carry from one to the other. The
+  tags come by themselves now. A run that gives no answer leaves the claim open for the same line
+  typed again; a program that cannot be started leaves none. In a shell of Claude Code the claim goes
+  to the agent's ledger, where the hooks look, unless `--data` or `ANAMNESIS_DATA` names another.
+
 - **You are told of a check that has never failed.** A check that cannot fail looks like one that
   never had to, and a score rests on both alike. Where a pinned check has passed ten times or more
   and never failed, and the agent's own numbers gave that less than one chance in a hundred, the
@@ -206,6 +213,12 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   rest for good. They take turns now, up to five on one line, beginning after the last one named.
   The line that called the ungraded calls costly and named the oldest of any project is gone from
   the opening and from the checkpoint.
+- **A claim of the agent's ledger could not be found by its id from a shell** that had no
+  `ANAMNESIS_DATA`, which is how a plugin user's is: a claim pinned over MCP could then never be
+  settled. `run`, `resolve`, `update`, `show`, `void` and `amend` look there too now, when the ledger
+  they use has no such id and none was named with `--data`.
+- **A session in a subfolder or a worktree of a repository was not told of its due claims**, nor its
+  user of a check that has never failed. Both went by the name of the current folder alone.
 - **The report called a claim due today overdue, and never one that gave no date.** The Stop hook
   goes by the day after the due date, and gives a claim without `--by` the 1 to 7 days its kind
   allows. The report, its card and its JSON now count the same way.
@@ -255,6 +268,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Changed
 
+- **What the agent reads when a bare test run is refused** is one line to type instead of two
+  commands with blanks: `ana try PROB "<what you expect>" -- <the run, as it was typed>`. It takes
+  520 bytes where it took 770, and has no number in it for the agent to copy. The refusal of an
+  audited run says the same.
 - MEASUREMENT.md records the confirmatory reading of the checkpoint experiment, 2026-12-06: no
   effect found (mean Brier 0.120 with the checkpoint, 0.133 without, p = 0.62). Corrected in the
   documents: SECURITY.md said that releases carry no build attestation (they do since 0.6.0),

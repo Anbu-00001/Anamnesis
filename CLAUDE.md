@@ -104,7 +104,9 @@ not the same as knowing how sure to be (calibration).** The report shows both.
   recognises came from replaying real transcripts, and any new one must be replayed the same
   way, reading what is gained and what is lost, because a false `ana_run` flatters the
   compliance figure and a false refusal costs a turn. `origin_here` stamps claims with their
-  session. See `docs/MEASUREMENT.md`, addenda 1 and 2.
+  session. `ana try` counts as `ana_run` in both logs, and its claim's id is read from its output
+  (`tried`), since the command does not hold one. The line that a refusal says to type (`one_line`)
+  has PROB in it and never a number: the number in an example is the one that everybody gives. See `docs/MEASUREMENT.md`, addenda 1 and 2.
 - [src/named.rs](src/named.rs) — what failed in a run, by the names each runner gives, kept beside a
   FALSE grade (`Claim::failed_tests`), shown by `ana run`, `ana show` and `ana report` (`failed_most`).
   Labels for a reader: no grade rests on them, they never go into `outcomes.jsonl`, and the hook
@@ -141,7 +143,9 @@ not the same as knowing how sure to be (calibration).** The report shows both.
   `counters/hook-<Event>.stat`: runs, last run, and bytes sent to the model, per event.
 - [src/check.rs](src/check.rs) — `ana add --check` / `ana run`: a claim pinned to the
   command that settles it, graded from that process's own exit status (`hook::judge_run`
-  shares the hook's runner rules). The hook leaves a pinned claim to `ana run`. `effective` is
+  shares the hook's runner rules). The hook leaves a pinned claim to `ana run`. `ana try` has
+  the words of its command and not the line: `pin_words` stores them so that a shell makes the same
+  words of them again. `effective` is
   what a command comes down to, past `nice`, `env A=1` and `sh -c "one command"`: both the
   refusal of a check that cannot fail and the grade go by it, since agents wrap most runs.
   `hidden_by` finds a script whose last command says nothing of a test run before it (`cargo test |
@@ -186,8 +190,10 @@ not the same as knowing how sure to be (calibration).** The report shows both.
   `worst_group` is the one search for a group proven off (`EVIDENCE_ALARM × K`), and
   `ranges_proven_off` says it of the number ranges, of which the verdict does not speak;
   every view and the hook ask both before they say that nothing is off.
-- [src/main.rs](src/main.rs) — clap CLI: `add/update/resolve/void/amend/list/show/report/decide/demo/import/where/hook/mcp`,
-  global `--data` and `--json`. `decide --prob --stake` is the decision gate (below);
+- [src/main.rs](src/main.rs) — clap CLI: `add/try/run/update/resolve/void/amend/list/show/report/decide/demo/import/where/hook/mcp`,
+  global `--data` and `--json`. `ana try` is `add --check` and `run` in one line and shares
+  `settle` with `run`. An id that the default ledger does not have is looked for in the agent's
+  (`path_of`), since the hooks and MCP name claims of that one. `decide --prob --stake` is the decision gate (below);
   `report --plain` (plain-English + cat), `--html` (offline card), `--badge` (README
   SVG) pick the renderer; `list --tag` filters by tag; the agent ledger is `~/.anamnesis/agent.json`
   (`ANAMNESIS_AGENT_DATA`).
@@ -269,9 +275,9 @@ not the same as knowing how sure to be (calibration).** The report shows both.
    data". Every surface reads that too, and none may print a reading under it.
 10. **Every mutating command holds the lock** across load and save
    (`Cmd::mutates()`, `store::lock`). Without it, 40 parallel `ana add` calls left
-   7–19 claims of 40, almost silently. The one exception is `ana run`: a test run can
-   take minutes, so it reads without the lock, runs the command, and takes the lock only
-   to write the answer (re-checking the claim first). **Never execute `Claim::check`**:
+   7–19 claims of 40, almost silently. The exceptions are `ana run` and `ana try`: a
+   test run can take minutes, so neither holds the lock while the command runs. `ana try` takes
+   it to log the prediction, and both take it to write the answer (re-checking the claim first). **Never execute `Claim::check`**:
    it is stored text, compared against the command the caller typed and nothing more.
 11. **Tests as oracles**: the fast `auc` is validated against a self-evidently
    correct `O(n²)` `auc_pairwise` in tests. When optimising a metric, keep the slow

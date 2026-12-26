@@ -46,8 +46,8 @@ Get `ana` from the [Anamnesis releases](https://github.com/Anbu-00001/Anamnesis/
 ## Optional: the pin-first reminder
 
 `hooks/pre-tool.sh` is a `PreToolUse` hook that is **not** registered by this plugin. With
-`ANAMNESIS_PIN_NUDGE=1` it refuses the first bare test run of a session once, with the commands
-to log a pinned prediction first and run through `ana run`. See `docs/AGENTS.md` and
+`ANAMNESIS_PIN_NUDGE=1` it refuses the first bare test run of a session once, with the line to type
+instead: `ana try PROB "<what you expect>" -- <the test command>`. See `docs/AGENTS.md` and
 `docs/MEASUREMENT.md`.
 
 ## Updating

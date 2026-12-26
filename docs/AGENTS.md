@@ -94,7 +94,9 @@ mechanism, including what happens when the correction collapses, is in
 The bar **climbs with the stakes**: an ordinary call needs ≥ 80% to proceed; an irreversible one (`--stake 5`) needs ~96% — below that, the gate sends you to verify instead of letting you act on a hunch.
 
 Both surfaces drive a global agent ledger at `~/.anamnesis/agent.json`
-(`ANAMNESIS_AGENT_DATA`). Predictions carry a `kind:` tag so you learn *which type*
+(`ANAMNESIS_AGENT_DATA`). From a shell, `ana show`, `ana resolve` and the others that take an id find
+its claims too, and `ana try` in a shell of Claude Code writes there; `--data` and `ANAMNESIS_DATA`
+name another one. Predictions carry a `kind:` tag so you learn *which type*
 of call you misjudge — estimates, bug hypotheses, "tests pass first try".
 
 ---
@@ -162,11 +164,35 @@ test can settle it with that. Nor does every runner say when it tested nothing: 
 `ok` for a package whose tests were all skipped. Treat `resolved_by: "auto"` as "a test
 command exited the way it says", not as proof of the whole claim.
 
-### Pinning a claim to a command
+### Predict and run in one line
 
 The hook grades whichever plain test run happens to settle a claim, and the agent
 chooses that run. Log a "the tests pass" call and then run one narrow test, and the
-claim is settled by it. Pinning closes that:
+claim is settled by it. Pinning closes that, in one line:
+
+```bash
+ana try 0.8 "the suite passes" -- cargo test
+```
+
+The prediction is in the ledger before the command starts, pinned to the words behind the `--`.
+The command then runs as it would have by itself, prints what it prints, and its exit status is
+the grade and `ana`'s own exit status too. The claim is due today and gets its tags by itself:
+`project:<the repository's folder>`, for a test run `kind:tests-pass`, and in a shell of Claude Code
+`who:claude` and `session:<date>`; `--tags` adds more. The post-tool hooks add `model:`, which the
+command cannot know, from Claude Code's own transcript. If the run should fail, put `--fails` before
+the `--`. A sentence that says the opposite, such as "the new test fails" without `--fails`, is
+refused before anything is logged or run, and so is a command that settles nothing.
+
+A run that gives no answer, because no test ran or a signal ended it, leaves the claim open, and the
+same line typed again asks the same question again; another probability is kept as a revision. A
+program that cannot be started leaves no claim.
+
+`ana try` runs whatever stands behind its `--`. A permission rule for `ana try *` therefore allows
+every command, and none of the plugin's commands asks for one.
+
+### In two steps
+
+To predict now and run later:
 
 ```bash
 ana add "the suite passes" --prob 0.8 --by "$(date +%F)" --tags kind:tests-pass --check "cargo test"
@@ -233,9 +259,9 @@ too late: a prediction written after the outcome is not a prediction. So there i
 `PreToolUse` hook, `ana hook pre-tool` (`plugin/hooks/pre-tool.sh`), switched on by
 `ANAMNESIS_PIN_NUDGE=1`:
 
-- the **first bare test run of a session is refused once**, before it runs, with the exact
-  `ana add --check` and `ana run` commands; a run through `ana run` is never refused, and a second
-  bare run in the same session goes ahead;
+- the **first bare test run of a session is refused once**, before it runs, with the line to type
+  instead: `ana try PROB "<what you expect>" -- ` and the command as it was typed. A run through
+  `ana try` or `ana run` is never refused, and a second bare run in the same session goes ahead;
 - the **same rule is injected at session start** (and again after `/clear` and compaction, since
   `SessionStart` fires for both), because the start of context is where an instruction a model
   would skip is most likely to be read;
