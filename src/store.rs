@@ -86,9 +86,24 @@ pub struct LedgerLock {
 /// `a.json.lock`, not `a.lock` (which `with_extension` would produce and which
 /// would collide with a sibling ledger named `a.lock`).
 fn sidecar(path: &Path, suffix: &str) -> PathBuf {
-    let mut s = path.as_os_str().to_owned();
+    let mut s = behind_links(path).into_os_string();
     s.push(suffix);
     PathBuf::from(s)
+}
+
+/// The file that `path` leads to where it is a link. A rename to the link itself would put a file in its
+/// place, and leave the ledger behind it as it was. Its lock and its backup go with the file, so that two
+/// ways to one ledger share them.
+fn behind_links(path: &Path) -> PathBuf {
+    let mut at = path.to_path_buf();
+    // Linux follows 40 before it calls them a loop.
+    for _ in 0..40 {
+        match fs::read_link(&at) {
+            Ok(to) => at = parent_dir(&at).join(to),
+            Err(_) => break,
+        }
+    }
+    at
 }
 
 fn parent_dir(path: &Path) -> &Path {
@@ -106,7 +121,7 @@ fn parent_dir(path: &Path) -> &Path {
 /// `File::lock` is std since Rust 1.89 (`flock` on Unix, `LockFileEx` on
 /// Windows), so this costs no dependency.
 pub fn lock(path: &Path) -> io::Result<LedgerLock> {
-    create_private_dir(parent_dir(path))?;
+    create_private_dir(parent_dir(&behind_links(path)))?;
     let file = private_file()
         .read(true)
         .write(true)
@@ -124,7 +139,7 @@ pub fn lock(path: &Path) -> io::Result<LedgerLock> {
 /// session. A hook that cannot get the ledger in a couple of seconds should say so and
 /// move on.
 pub fn lock_within(path: &Path, wait: std::time::Duration) -> io::Result<LedgerLock> {
-    create_private_dir(parent_dir(path))?;
+    create_private_dir(parent_dir(&behind_links(path)))?;
     let file = private_file()
         .read(true)
         .write(true)
@@ -251,6 +266,7 @@ fn validate(ledger: &Ledger) -> Result<(), String> {
 /// real filesystem rather than only in program order.
 pub fn save(path: &Path, ledger: &Ledger) -> io::Result<()> {
     validate(ledger).map_err(invalid_data)?;
+    let path = &behind_links(path);
     let dir = parent_dir(path).to_path_buf();
     create_private_dir(&dir)?;
     let json = serde_json::to_vec_pretty(ledger).map_err(invalid_data)?;
@@ -336,6 +352,42 @@ mod tests {
             0o600,
             "the copy of the old file too"
         );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A ledger kept among somebody's synced files is reached through a link. Every save put a file in
+    /// the place of the link, and the synced one was never written again.
+    #[cfg(unix)]
+    #[test]
+    fn a_ledger_behind_a_link_is_written_where_it_is() {
+        use std::os::unix::fs::symlink;
+        let root = std::env::temp_dir().join(format!("ana_link_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("synced")).unwrap();
+        fs::create_dir_all(root.join("home")).unwrap();
+        let link = root.join("home/ledger.json");
+        let file = root.join("synced/record.json");
+        // Also where the file is not there yet, and through a second link.
+        symlink("../synced/link.json", &link).unwrap();
+        symlink(&file, root.join("synced/link.json")).unwrap();
+        for saves in 1..=2 {
+            save(&link, &Ledger::default()).unwrap();
+            assert!(
+                fs::symlink_metadata(&link).unwrap().is_symlink(),
+                "save {saves}"
+            );
+            assert!(
+                !fs::symlink_metadata(&file).unwrap().is_symlink(),
+                "save {saves}"
+            );
+        }
+        assert!(load(&link).unwrap().claims.is_empty());
+        // The two ways to it are one ledger, so they share its lock and its backup.
+        let held = lock(&link).unwrap();
+        assert!(lock_within(&file, std::time::Duration::from_millis(100)).is_err());
+        drop(held);
+        assert_eq!(backup_path(&link), root.join("synced/record.json.bak"));
+        assert!(backup_path(&link).exists());
         let _ = fs::remove_dir_all(&root);
     }
 

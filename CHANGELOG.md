@@ -270,6 +270,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   failed test. It ends with 127, 126, or 128 and the signal's number, as a shell and `env` do.
 - **A chance of 0.996 was shown as 100%**, which nobody had said. It is shown as 99.6%, here and in
   what `decide` asks for.
+- **A ledger behind a symbolic link was replaced by a file** at the first save, and the one in the synced
+  folder was never written again. It is written where the link leads, and both ways to it share a lock.
 - **The release workflow ran a third party's action beside the token that signs the binaries**, and
   named it by a tag, which can be moved to other code. Every action is now named by its commit, in
   CI too, and the build attestation is made in a job of its own, where only GitHub's actions run.

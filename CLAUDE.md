@@ -167,7 +167,8 @@ not the same as knowing how sure to be (calibration).** The report shows both.
   default → old ledgers stay byte-identical) weights consequential calls;
   `compose_reasoning` weaves the outside-view reference class + dialectical
   estimates into the stored `because`. `Ledger::index_of` resolves id prefixes.
-- [src/store.rs](src/store.rs) — one JSON file, atomic write (temp + rename),
+- [src/store.rs](src/store.rs) — one JSON file, atomic write (temp + rename, at the file a link
+  leads to, not over the link),
   missing file = empty ledger.
 - **Grouping** (in `src/report.rs`) — `pick_grouping` materialises each candidate
   tag namespace once, collapses candidates that induce the same partition of the
