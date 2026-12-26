@@ -18,9 +18,9 @@ cd "$(dirname "$0")/.."
 # What the caller's shell sets for its own `ana` is no part of the tests.
 unset "${!ANAMNESIS_@}"
 
-MIN=374
+MIN=380
 # The rest need a Unix shell or Unix permissions (`#[cfg(unix)]`), and are not built on Windows.
-MIN_WINDOWS=343
+MIN_WINDOWS=347
 case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) MIN=$MIN_WINDOWS ;; esac
 
 # `|| status=$?` keeps `set -e` from ending this here when the suite is red, without a word of

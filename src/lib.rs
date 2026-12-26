@@ -19,6 +19,7 @@ pub mod evidence;
 pub mod hook;
 pub mod mcp;
 pub mod model;
+mod named;
 pub mod pin;
 pub mod report;
 pub mod scoring;

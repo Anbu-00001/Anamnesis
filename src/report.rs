@@ -795,6 +795,59 @@ pub struct SelectiveData {
     pub aurcc: f64,
 }
 
+/// What failed most often in the runs that settled claims as FALSE. The names are safe to print
+/// ([`untrusted::line`]): this data also reaches a model through the MCP `calibration` tool.
+#[derive(Serialize, Clone, Debug)]
+pub struct FailedMost {
+    /// How many such runs named what failed.
+    pub runs: usize,
+    /// The names in [`FAILED_OFTEN`] of them or more, the most frequent first, three at the most.
+    pub tests: Vec<FailedOften>,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct FailedOften {
+    pub name: String,
+    pub project: String,
+    pub runs: usize,
+}
+
+/// In how many failed runs a name has to stand to be told. Twice is a failure and the first try at
+/// mending it.
+pub const FAILED_OFTEN: usize = 3;
+
+fn failed_most(graded: &[&crate::model::Claim]) -> Option<FailedMost> {
+    let mut runs = 0;
+    let mut in_runs = std::collections::BTreeMap::new();
+    for c in graded {
+        // A run that was meant to fail came true.
+        let missed = c.outcome().is_some_and(|o| !o.happened());
+        let Some(failed) = c.failed_tests.as_ref().filter(|_| missed) else {
+            continue;
+        };
+        runs += 1;
+        let project = c.tags.iter().find_map(|t| t.strip_prefix("project:"));
+        let project = untrusted::tag(project.unwrap_or_default());
+        let names: std::collections::BTreeSet<_> = failed.names.iter().collect();
+        for name in names {
+            let name = untrusted::line(name, untrusted::MAX_LINE);
+            *in_runs.entry((name, project.clone())).or_insert(0) += 1;
+        }
+    }
+    let mut tests: Vec<FailedOften> = in_runs
+        .into_iter()
+        .filter(|(_, runs)| *runs >= FAILED_OFTEN)
+        .map(|((name, project), runs)| FailedOften {
+            name,
+            project,
+            runs,
+        })
+        .collect();
+    tests.sort_by_key(|t| std::cmp::Reverse(t.runs));
+    tests.truncate(3);
+    (!tests.is_empty()).then_some(FailedMost { runs, tests })
+}
+
 /// One graded call, listed while there are too few for a verdict: a new user's first
 /// result. The id, never the statement: this data also reaches a model through the MCP
 /// `calibration` tool, and ledger text goes out only through `untrusted::line`.
@@ -965,6 +1018,9 @@ pub struct ReportData {
     pub so_far: Vec<GradedCall>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub brier_contested: Option<f64>,
+    /// What failed most often, where anything failed often.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failed_most: Option<FailedMost>,
 }
 
 /// A forecast this sure is close to a free point: [`ReportData::easy_calls`].
@@ -1525,6 +1581,7 @@ impl ReportData {
             easy_calls,
             so_far,
             brier_contested,
+            failed_most: failed_most(&resolved_claims),
         }
     }
 
@@ -2401,6 +2458,21 @@ pub fn render_data(d: &ReportData) -> String {
                 }
             }
         } // readings
+    }
+
+    if let Some(most) = &d.failed_most {
+        let _ = writeln!(
+            out,
+            "\n  Failed most      by name, of {} failed runs whose output named what failed",
+            most.runs
+        );
+        for t in &most.tests {
+            let of = match t.project.as_str() {
+                "" => String::new(),
+                project => format!("  ({project})"),
+            };
+            let _ = writeln!(out, "    {:>4}  {}{of}", t.runs, t.name);
+        }
     }
 
     // Numeric section ------------------------------------------------------
@@ -3739,6 +3811,7 @@ mod tests {
             }),
             void: None,
             check: None,
+            failed_tests: None,
             extra: Default::default(),
             amendments: Vec::new(),
         }
@@ -3769,9 +3842,63 @@ mod tests {
             }),
             void: None,
             check: None,
+            failed_tests: None,
             extra: Default::default(),
             amendments: Vec::new(),
         }
+    }
+
+    /// One chore that fails again and again is another lesson than a dozen mistakes, and the score
+    /// cannot tell them apart.
+    #[test]
+    fn what_fails_again_and_again_is_named() {
+        let failed = |id: &str, project: &str, happened: bool, names: &[&str]| {
+            let mut c = binary(id, 0.8, happened, &["kind:tests-pass", project]);
+            c.failed_tests = (!names.is_empty()).then(|| crate::model::FailedTests {
+                names: names.iter().map(|n| n.to_string()).collect(),
+                more: 0,
+            });
+            c
+        };
+        let mut claims = vec![
+            failed("a", "project:shop", false, &["docs <counts>", "adds"]),
+            failed("b", "project:shop", false, &["docs <counts>"]),
+            // The same name in one run three times, as only a forged ledger has it, is one run.
+            failed("c", "project:shop", false, &["rounds", "rounds", "rounds"]),
+            // Another project's test of the same name is another test.
+            failed("d", "project:till", false, &["docs <counts>"]),
+            // A failure that was wanted, and a run whose output named nothing.
+            failed("e", "project:shop", true, &["docs <counts>"]),
+            failed("f", "project:shop", false, &[]),
+        ];
+        let page = |claims: &[Claim]| {
+            let ledger = Ledger {
+                claims: claims.to_vec(),
+                ..Ledger::default()
+            };
+            (
+                render(&ledger, None, 10, td()),
+                ReportData::compute(&ledger, None, 10, td()).failed_most,
+            )
+        };
+        let (text, most) = page(&claims);
+        assert!(!text.contains("Failed most") && most.is_none(), "{text}");
+
+        claims.push(failed(
+            "g",
+            "project:shop",
+            false,
+            &["adds", "docs <counts>"],
+        ));
+        let (text, most) = page(&claims);
+        let told = "\n  Failed most      by name, of 5 failed runs whose output named what failed\n       3  docs ‹counts›  (shop)\n";
+        assert!(text.contains(told), "{text}");
+        assert!(!text.contains("adds"), "twice is not often:\n{text}");
+        let most = serde_json::to_value(most).unwrap();
+        assert_eq!(
+            most,
+            serde_json::json!({"runs": 5, "tests": [{"name": "docs ‹counts›", "project": "shop", "runs": 3}]})
+        );
     }
 
     #[test]

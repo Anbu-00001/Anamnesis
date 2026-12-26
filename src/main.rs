@@ -465,6 +465,8 @@ fn cmd_run(cli: &Cli, id: &str, command: &[String]) -> Result<ExitCode, String> 
         }
     }
     let prob = ledger.claims[idx].first_prob().unwrap_or(0.5);
+    let failed = ran.facts.failed_tests().filter(|_| !happened);
+    ledger.claims[idx].failed_tests = failed.clone();
     ledger.claims[idx].resolution = Some(Resolution {
         at: Utc::now(),
         outcome: Some(if happened {
@@ -483,6 +485,7 @@ fn cmd_run(cli: &Cli, id: &str, command: &[String]) -> Result<ExitCode, String> 
         out_json(json!({
             "id": cid, "outcome": happened, "exit_code": code,
             "resolved_by": "auto", "brier": brier, "score_basis": "first",
+            "failed_tests": failed,
         }));
     } else {
         let truth = if happened { "TRUE" } else { "FALSE" };
@@ -491,6 +494,10 @@ fn cmd_run(cli: &Cli, id: &str, command: &[String]) -> Result<ExitCode, String> 
             pct(prob),
             brier
         );
+        // Above the last line, which `| tail -1` leaves and the outcome log reads (`seen`).
+        if let Some(failed) = failed {
+            println!("  failed: {failed}");
+        }
         println!(
             "  graded from `{}` exiting {code}, the command you pinned before the outcome. Grading is not up to you; choosing that command was.",
             line(&cmdline, MAX_LINE)
@@ -739,9 +746,9 @@ fn cmd_demo(cli: &Cli, keep: Option<&std::path::Path>, plain: bool) -> Result<()
 ///
 /// Keeps every number: probabilities, intervals, outcomes, kinds, stakes, and
 /// dates rounded to the day. Drops every free-text field — statements, reasoning,
-/// resolution notes, void reasons and amendments — and keeps only whitelisted tag
-/// namespaces. Ids are replaced with sequential ones, so nothing can be joined
-/// back to the original ledger.
+/// resolution notes, names of failed tests, void reasons and amendments — and keeps
+/// only whitelisted tag namespaces. Ids are replaced with sequential ones, so nothing
+/// can be joined back to the original ledger.
 ///
 /// `--anonymize` is required rather than default-on, because an export that can
 /// be run without it is an export somebody will run without it.
@@ -988,6 +995,7 @@ fn cmd_import(
             }),
             void: None,
             check: None,
+            failed_tests: None,
             extra: Default::default(),
             amendments: Vec::new(),
         });
@@ -1324,6 +1332,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 resolution: None,
                 void: None,
                 check: check.clone(),
+                failed_tests: None,
                 extra: anamnesis::pin::origin_here(),
                 amendments: Vec::new(),
             });
@@ -1860,6 +1869,9 @@ fn run(cli: Cli) -> Result<(), String> {
                                 );
                             }
                         }
+                    }
+                    if let Some(failed) = &c.failed_tests {
+                        println!("    failed: {failed}");
                     }
                     if let Some(n) = &r.note {
                         println!("    post-mortem: {}", printable(n));

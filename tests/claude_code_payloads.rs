@@ -178,6 +178,48 @@ fn a_failing_test_run_is_graded_false_from_the_failure_event() {
     let _ = fs::remove_dir_all(&s.dir);
 }
 
+/// The names of what failed stay with the grade, and go to the person. The model has just been
+/// given the output they come from, and the outcome log never holds a name.
+#[test]
+fn what_failed_is_kept_with_a_grade_from_the_hook() {
+    let s = setup("failed_names");
+    let payload = fixture("fail_cargo_test_101");
+    let out = hook(&s, "post-tool-failure", &payload);
+    let v: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&s.ledger).unwrap()).unwrap();
+    let kept = &v["claims"][0]["failed_tests"];
+    assert_eq!(
+        *kept,
+        serde_json::json!({"names": ["tests::fails_when_asked"]})
+    );
+    let reply: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let told = reply["systemMessage"].as_str().unwrap();
+    assert!(
+        told.ends_with("from exit code 101; failed: tests::fails_when_asked"),
+        "{told}"
+    );
+    let context = &reply["hookSpecificOutput"]["additionalContext"];
+    assert!(
+        !context.as_str().unwrap().contains("fails_when_asked"),
+        "{context}"
+    );
+    let log = fs::read_to_string(s.dir.join("outcomes.jsonl")).unwrap();
+    assert!(
+        log.contains("\"fail\"") && !log.contains("fails_when_asked"),
+        "{log}"
+    );
+    let _ = fs::remove_dir_all(&s.dir);
+
+    // A run that passed names nothing.
+    let s = setup("no_failed_names");
+    let out = hook(&s, "post-tool", &fixture("pass_cargo_test"));
+    assert!(out.contains("from exit code 0\""), "{out}");
+    assert!(!fs::read_to_string(&s.ledger)
+        .unwrap()
+        .contains("failed_tests"));
+    let _ = fs::remove_dir_all(&s.dir);
+}
+
 /// The shell's status was 0, so Claude Code sent `PostToolUse` for a run in which a
 /// test failed. Grading it would record the opposite of what happened.
 #[test]

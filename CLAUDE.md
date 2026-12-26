@@ -104,6 +104,11 @@ not the same as knowing how sure to be (calibration).** The report shows both.
   way, reading what is gained and what is lost, because a false `ana_run` flatters the
   compliance figure and a false refusal costs a turn. `origin_here` stamps claims with their
   session. See `docs/MEASUREMENT.md`, addenda 1 and 2.
+- [src/named.rs](src/named.rs) — what failed in a run, by the names each runner gives, kept beside a
+  FALSE grade (`Claim::failed_tests`), shown by `ana run`, `ana show` and `ana report` (`failed_most`).
+  Labels for a reader: no grade rests on them, they never go into `outcomes.jsonl`, and the hook
+  tells them to the person, not the model, which has just been given the output. The format of
+  another runner goes in with a captured run and its names read by hand (`failed` in the fixture).
 - [src/seen.rs](src/seen.rs) — how a run ended by the runner's own closing line. The outcome log
   takes it as it is (`seen`, `seen_by`): agents pipe or chain nearly every run, so the exit status
   a grade needs is hidden, and before this the log could say how none of 4,366 replayed runs had

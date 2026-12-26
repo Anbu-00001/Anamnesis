@@ -21,6 +21,7 @@ struct Run {
     seen: Seen,
     facts: RunFacts,
     graded: String,
+    failed: Vec<String>,
 }
 
 fn captured() -> Vec<Run> {
@@ -51,6 +52,8 @@ fn captured() -> Vec<Run> {
                 facts
             },
             graded: text(&r["graded"]),
+            failed: serde_json::from_value(r.get("failed").cloned().unwrap_or_default())
+                .unwrap_or_default(),
         })
         .collect()
 }
@@ -69,7 +72,7 @@ fn outcome(cmd: &str, out: &str) -> &'static str {
 #[test]
 fn every_captured_run_is_read_as_recorded() {
     let runs = captured();
-    assert!(runs.len() >= 368, "only {} runs were read", runs.len());
+    assert!(runs.len() >= 370, "only {} runs were read", runs.len());
     for r in &runs {
         assert_eq!(read(&r.cmd, &r.out), r.seen, "{}: `{}`", r.name, r.cmd);
     }
@@ -609,6 +612,26 @@ fn several_runs_in_one_command_need_one_answer_between_them() {
             Seen { outcome: want, by },
             "`{cmd}` printed {out:?}"
         );
+    }
+}
+
+/// `ana run` says a grade in two lines, and in three where it names what failed. That is one answer
+/// however many of them are left.
+#[test]
+fn what_ana_run_says_of_one_run_is_one_answer() {
+    let said = [
+        "[ab12cd] resolved FALSE.  you said 80%  →  Brier 0.640 on this one",
+        "  failed: test_a.py::test_x, test_a.py::test_y and 3 more",
+        "  graded from `pytest a` exiting 1, the command you pinned before the outcome. Grading is not up to you; choosing that command was.",
+    ];
+    let one = "ana run ab12cd -- pytest a 2>&1 | tail -3";
+    let two = format!("{one}; ana run ef34ab -- pytest b > b.log");
+    for lines in [&said[..], &said[1..], &said[2..], &said[..1], &said[..2]] {
+        let out = lines.join("\n");
+        let seen = |outcome, by| Seen { outcome, by };
+        assert_eq!(read(one, &out), seen("fail", "ana"), "{out}");
+        // Of the second run nothing was seen.
+        assert_eq!(read(&two, &out), seen("unknown", "partial"), "{out}");
     }
 }
 
@@ -1342,4 +1365,23 @@ fn bun_and_maven_are_graded_by_their_documented_words() {
             "`{cmd}`: {out}"
         );
     }
+}
+
+/// The record keeps what failed by the names the runner gave it: one for a test and none for the
+/// suites around it. Where the output names nothing, neither does the record.
+#[test]
+fn what_failed_is_named_as_the_captured_output_names_it() {
+    let mut named = 0;
+    for r in captured() {
+        let kept = r.facts.failed_tests().unwrap_or_default();
+        if r.ended == "fail" {
+            let first: Vec<_> = r.failed.iter().take(3).cloned().collect();
+            assert_eq!(kept.names, first, "{}: `{}`", r.name, r.cmd);
+            assert_eq!(kept.more, r.failed.len() - first.len(), "{}", r.name);
+            named += usize::from(!kept.names.is_empty());
+        } else if r.ended == "pass" {
+            assert_eq!(kept.names, [""; 0], "{} passed: `{}`", r.name, r.cmd);
+        }
+    }
+    assert!(named >= 128, "only {named} failed runs were named");
 }

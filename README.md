@@ -141,6 +141,8 @@ and `list` to any MCP client. Details: [docs/AGENTS.md](docs/AGENTS.md) and
 ## What it touches
 
 - **Your ledger:** `~/.anamnesis.json`, or the file given by `--data` or `ANAMNESIS_DATA`.
+  Beside a prediction that a test run proved wrong it keeps the names of up to three tests
+  that failed.
 - **The agent's ledger and logs:** `~/.anamnesis/`. This holds `agent.json`, the hooks'
   logs (`protocol.jsonl`, `outcomes.jsonl`, `checkpoints.jsonl`; never a prompt, a command,
   a file name or any output), your bets (`bets.json`) and the prebuilt binary (`bin/`).

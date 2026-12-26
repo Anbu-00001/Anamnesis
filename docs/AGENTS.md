@@ -194,6 +194,15 @@ stays open. A script that hides how its tests ended is refused as a check.
 `&&`. One that ends in a program of your own, as `cargo test || ./check.py` does, is graded by
 that program.
 
+A run that is graded FALSE leaves the names of what failed with the claim: the first three, and
+how many more there were. `ana run` prints them above its last line, so they are still there after
+`| tail -3`, and `ana show` gives them again. `ana report` lists a name that stands in three failed
+runs or more, since one chore that is forgotten every time is another lesson than a dozen mistakes.
+They are read from what cargo, pytest, unittest, go, node, vitest, jest, mocha, dart, flutter,
+gradle and ctest print, and for a check of your own from lines like `FAIL the login page`. A grade
+from the hook keeps them too, and tells them to you. They are in the ledger and nowhere else;
+`ana export --anonymize` leaves them out.
+
 The pinned text is only compared, never executed: a ledger holds words anyone can have
 written, and a command read from one would be remote code execution by import. A
 command ended by a signal, or one that cannot start, is not graded. The ledger is not

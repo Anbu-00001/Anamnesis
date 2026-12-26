@@ -17,7 +17,8 @@ use std::io::Read;
 use chrono::{NaiveDate, Utc};
 use serde_json::{json, Value};
 
-use crate::model::{Claim, Ledger, Outcome, Resolution, ResolvedBy};
+use crate::model::{Claim, FailedTests, Ledger, Outcome, Resolution, ResolvedBy};
+use crate::named::Named;
 use crate::report::{
     ranges_proven_off, right_on_average, signs_short_of_proof, worst_group, ReportData, Verdict,
 };
@@ -571,6 +572,8 @@ pub struct RunFacts {
     pub npm_error: bool,
     /// The lines the runner ended with, read as the outcome log reads them.
     pub(crate) closing: Reader,
+    /// What failed, by name.
+    pub(crate) named: Named,
 }
 
 /// Phrases that say no test ran at all.
@@ -625,6 +628,7 @@ impl RunFacts {
 
     fn observe(&mut self, line: &str) {
         self.closing.line(line);
+        self.named.line(line);
         let l = line.trim();
         if l.is_empty() {
             return;
@@ -693,6 +697,12 @@ impl RunFacts {
         self.printed |= other.printed;
         self.npm_error |= other.npm_error;
         self.closing.merge(&other.closing);
+        self.named.merge(&other.named);
+    }
+
+    /// What failed, as far as the output names it: for the record of a run that did.
+    pub fn failed_tests(&self) -> Option<FailedTests> {
+        self.named.kept()
     }
 }
 
@@ -1142,8 +1152,8 @@ pub fn judge_run(argv: &[String], code: i64, facts: &RunFacts) -> RunJudgement {
 
 /// What a post-tool event says about the claim it might settle.
 enum Grade {
-    /// The runner's own exit status, taken from the event it arrived as.
-    Exit(i64),
+    /// The runner's own exit status, taken from the event it arrived as, and what failed.
+    Exit(i64, Option<FailedTests>),
     /// A test command was seen, but its status cannot be trusted.
     Untrusted,
     /// Nothing to say.
@@ -1184,7 +1194,7 @@ fn grade_of(event: Event, input: &Value, cmd: &str) -> Grade {
                 text("/tool_response/stderr")
             );
             match judge(runner, lets_off, 0, &RunFacts::of(&out)) {
-                RunJudgement::Passed => Grade::Exit(0),
+                RunJudgement::Passed => Grade::Exit(0, None),
                 _ => Grade::Untrusted,
             }
         }
@@ -1194,10 +1204,13 @@ fn grade_of(event: Event, input: &Value, cmd: &str) -> Grade {
             }
             let error = text("/error");
             match exit_code_in(error) {
-                Some(code) => match judge(runner, lets_off, code, &RunFacts::of(error)) {
-                    RunJudgement::Failed => Grade::Exit(code),
-                    _ => Grade::NotATest,
-                },
+                Some(code) => {
+                    let facts = RunFacts::of(error);
+                    match judge(runner, lets_off, code, &facts) {
+                        RunJudgement::Failed => Grade::Exit(code, facts.failed_tests()),
+                        _ => Grade::NotATest,
+                    }
+                }
                 None => Grade::NotATest,
             }
         }
@@ -1440,8 +1453,8 @@ pub fn run(event: Event, ledger_path: &std::path::Path) -> Result<(), String> {
                 };
                 let graded = match grade {
                     _ if background => "background",
-                    Grade::Exit(0) => "pass",
-                    Grade::Exit(_) => "fail",
+                    Grade::Exit(0, _) => "pass",
+                    Grade::Exit(..) => "fail",
                     Grade::Untrusted => "untrusted",
                     Grade::NotATest => "not_graded",
                 };
@@ -1451,7 +1464,7 @@ pub fn run(event: Event, ledger_path: &std::path::Path) -> Result<(), String> {
                     crate::pin::log_outcome(&input, ledger_path, cmd, exit, graded, prompt);
                 // The person's bets on the agent (`?70`): graded by a run that came after
                 // an edit, and told to the person only.
-                if let (Grade::Exit(code), Some(true), Some(s), Some(n)) =
+                if let (Grade::Exit(code, _), Some(true), Some(s), Some(n)) =
                     (&grade, edited, session, prompt)
                 {
                     match crate::bet::grade(ledger_path, s, n, *code) {
@@ -1481,14 +1494,16 @@ pub fn run(event: Event, ledger_path: &std::path::Path) -> Result<(), String> {
             match grade {
                 Grade::NotATest => return Ok(()),
                 // Another project's tests answer no claim on this one.
-                Grade::Exit(_) if cwd.is_some_and(|d| !crate::pin::runs_here(cmd, d.as_ref())) => {}
-                Grade::Exit(code) => {
+                Grade::Exit(..) if cwd.is_some_and(|d| !crate::pin::runs_here(cmd, d.as_ref())) => {
+                }
+                Grade::Exit(code, failed) => {
                     match auto_resolve(
                         ledger_path,
                         &slug,
                         input.get("session_id").and_then(Value::as_str),
                         cmd,
                         code,
+                        failed.as_ref(),
                     ) {
                         // The ledger was busy or unreadable: the run is not graded, and
                         // the user is told so rather than left to wonder.
@@ -1511,8 +1526,9 @@ pub fn run(event: Event, ledger_path: &std::path::Path) -> Result<(), String> {
                                     .collect::<Vec<_>>()
                                     .join(", ")
                             ));
+                            let failed = failed.map_or(String::new(), |f| format!("; failed: {f}"));
                             user_message = Some(format!(
-                                "anamnesis: auto-resolved {} prediction(s) from exit code {code}",
+                                "anamnesis: auto-resolved {} prediction(s) from exit code {code}{failed}",
                                 resolved.len()
                             ));
                         }
@@ -1660,6 +1676,7 @@ fn auto_resolve(
     session: Option<&str>,
     cmd: &str,
     exit_code: i64,
+    failed: Option<&FailedTests>,
 ) -> Result<Vec<String>, String> {
     let wait = std::time::Duration::from_millis(env_usize(
         "ANAMNESIS_HOOK_LOCK_WAIT_MS",
@@ -1690,6 +1707,7 @@ fn auto_resolve(
         if c.created_at > now || !same_session(c, session, now) {
             continue;
         }
+        c.failed_tests = failed.cloned();
         c.resolution = Some(Resolution {
             at: now,
             outcome: Some(if passed {

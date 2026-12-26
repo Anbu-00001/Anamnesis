@@ -501,8 +501,8 @@ impl Reader {
         true
     }
 
-    /// `ana run`'s two lines: `[ab12cd] resolved TRUE.  you said 90%  →  …`, then ``  graded
-    /// from `cargo test` exiting 0, …``, which is all that `| tail -1` leaves of them.
+    /// What `ana run` says of a grade: `[ab12cd] resolved TRUE.  you said 90%  →  …`, then ``
+    /// graded from `cargo test` exiting 0, …``, which is all that `| tail -1` leaves of it.
     fn ana_run(&mut self, l: &str) -> bool {
         let mark = |pass| if pass { Mark::Pass } else { Mark::Fail };
         if let Some((_, rest)) = l
@@ -516,6 +516,10 @@ impl Reader {
             }
             self.ana.push(mark(pass));
             self.told = true;
+            return true;
+        }
+        // What failed stands between the two lines.
+        if self.told && l.starts_with("failed: ") {
             return true;
         }
         let told = std::mem::take(&mut self.told);
@@ -566,7 +570,7 @@ impl Reader {
 }
 
 /// `3 passed` as its number and what follows it.
-fn counted(part: &str) -> Option<(u64, &str)> {
+pub(crate) fn counted(part: &str) -> Option<(u64, &str)> {
     let (n, word) = part.trim().split_once(' ')?;
     Some((n.parse().ok()?, word.trim_start()))
 }

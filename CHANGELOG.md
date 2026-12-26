@@ -12,6 +12,13 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   and never failed, and the agent's own numbers gave that less than one chance in a hundred, the
   Stop hook says so to you, never to the model, once a day until it has failed once. `ana where`
   lists every check with ten passes and no failure.
+- **A failed run keeps the names of what failed.** A grade said `npm test` exited 1, and nothing
+  else, for the twelfth time. The first three names now stay with the claim, with how many more
+  there were. `ana run` prints them above its last line, where `| tail -3` still shows them, `ana
+  show` repeats them, and `ana report` lists what failed in three runs or more. They are read from
+  the output of cargo, pytest, unittest, go, node, vitest, jest, mocha, dart, flutter, gradle and
+  ctest, and for a check of your own from lines like `FAIL the login page`. They stay in the
+  ledger: no log and no anonymous export has them.
 
 ### Fixed
 
@@ -22,7 +29,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   (now `v: 3`) also carry `seen`, which is `pass`, `fail` or `unknown` by the line the runner
   prints when it is done, and `seen_by`, what that rests on. It is read the same way for a bare
   run, a piped one and one through `ana run`, and it never settles a claim. The formats are
-  checked against 368 captured runs of cargo, pytest, unittest, node, npm, vitest, jest, mocha,
+  checked against 370 captured runs of cargo, pytest, unittest, node, npm, vitest, jest, mocha,
   go, make, ctest, dart, flutter and gradle (`src/seen.rs`, `tests/runner_output.rs`).
   Against 120 recorded runs set aside for the check, none of its 88 answers was wrong. The rest
   it calls `unknown`, and in piped bare runs those are mostly failures looked at in detail, so a

@@ -73,6 +73,7 @@ fn claim(
         }),
         void: None,
         check: None,
+        failed_tests: None,
         extra: Default::default(),
         amendments: Vec::new(),
     }
@@ -121,6 +122,7 @@ fn numeric_claim(
         }),
         void: None,
         check: None,
+        failed_tests: None,
         extra: Default::default(),
         amendments: Vec::new(),
     }

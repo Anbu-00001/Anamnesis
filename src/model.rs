@@ -14,6 +14,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 use crate::scoring::{NumericSample, Sample};
+use crate::untrusted::{line, MAX_LINE};
 
 /// Whether a claim is scored as a yes/no proposition or as a quantity.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -167,6 +168,35 @@ pub struct Resolution {
     pub resolved_by: Option<ResolvedBy>,
 }
 
+/// What failed in the run that graded a claim, as far as its output named it. Text from outside,
+/// made safe for one line before it is kept.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct FailedTests {
+    /// The first few names.
+    pub names: Vec<String>,
+    /// How many there were beside them.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub more: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+impl std::fmt::Display for FailedTests {
+    /// `adds, rounds and 4 more`, safe for one line whoever wrote the ledger.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let shown = self.names.iter().take(3);
+        let shown: Vec<_> = shown.map(|n| line(n, MAX_LINE)).collect();
+        let more = self.more + self.names.len() - shown.len();
+        write!(f, "{}", shown.join(", "))?;
+        if more > 0 {
+            write!(f, " and {more} more")?;
+        }
+        Ok(())
+    }
+}
+
 /// Provenance of a resolution. See [`Resolution::resolved_by`].
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
@@ -216,6 +246,11 @@ pub struct Claim {
     /// serialised when absent, so existing ledgers stay byte-identical.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check: Option<String>,
+    /// What failed in the run that graded this claim. It stands beside the resolution and not in
+    /// it, because an older version keeps the fields of a claim it does not know, and drops those
+    /// of a resolution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed_tests: Option<FailedTests>,
     /// Fields written by a newer version, kept so a save does not erase them.
     #[serde(flatten, default, skip_serializing_if = "serde_json::Map::is_empty")]
     pub extra: Extra,
@@ -628,6 +663,7 @@ mod tests {
             }),
             void: None,
             check: None,
+            failed_tests: None,
             extra: Default::default(),
             amendments: Vec::new(),
         }
@@ -685,6 +721,7 @@ mod tests {
             }),
             void: None,
             check: None,
+            failed_tests: None,
             extra: Default::default(),
             amendments: Vec::new(),
         };
