@@ -1409,6 +1409,135 @@ fn the_installer_fails_closed_on_a_bad_checksum() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// A Linux build needs a glibc as new as the one it was linked against, and Alpine has none. There it
+/// does not start, or starts under a line of the loader's, and the installer said "installed" of both.
+/// The release has a static build for such systems, which nothing ever took.
+#[cfg(unix)]
+#[test]
+fn the_installer_takes_a_build_that_starts_here() {
+    use std::os::unix::fs::PermissionsExt;
+    let arch = std::env::consts::ARCH;
+    if std::env::consts::OS != "linux" || !["x86_64", "aarch64"].contains(&arch) {
+        return;
+    }
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("plugin/install-ana.sh");
+    let dir = workdir("starts");
+    // What a shell and the loader of glibc 2.39 say of such a program.
+    let missing = "ana: /lib/x86_64-linux-gnu/libc.so.6: version `GLIBC_2.99' not found";
+    let dead = format!(
+        "#!/bin/sh\necho \"{}\" >&2\nexit 1\n",
+        missing.replace('`', "\\`")
+    );
+    let noisy = "#!/bin/sh\necho 'ana: weak version GLIBC_2.99 not found' >&2\necho 'ana 9.9.9'\n";
+    let fine = "#!/bin/sh\necho 'ana 9.9.9'\n";
+    let statics = "#!/bin/sh\necho 'ana 9.9.8'\n";
+
+    for (case, glibc, fixed, installed) in [
+        ("fine", fine, None, Ok("ana 9.9.9")),
+        ("dead", &dead, Some(statics), Ok("ana 9.9.8")),
+        ("noisy", noisy, Some(statics), Ok("ana 9.9.8")),
+        (
+            "neither",
+            &dead,
+            Some(&*dead),
+            Err([missing, "does not start"]),
+        ),
+        (
+            "no static one",
+            &dead,
+            None,
+            Err(["Download failed", "cargo install"]),
+        ),
+        (
+            "swapped",
+            &dead,
+            Some(statics),
+            Err(["CHECKSUM MISMATCH", "Nothing was installed"]),
+        ),
+    ] {
+        let (rel, home) = (dir.join(case).join("rel"), dir.join(case).join("home"));
+        let bin = home.join(".anamnesis/bin");
+        fs::create_dir_all(&rel).unwrap();
+        fs::create_dir_all(&bin).unwrap();
+        let old = bin.join("ana");
+        fs::write(&old, "#!/bin/sh\necho 'ana 0.0.1'\n").unwrap();
+        fs::set_permissions(&old, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(rel.join(format!("ana-{arch}-unknown-linux-gnu")), glibc).unwrap();
+        if let Some(text) = fixed {
+            fs::write(rel.join(format!("ana-{arch}-unknown-linux-musl")), text).unwrap();
+        }
+        let sums = Command::new("sh")
+            .arg("-c")
+            .arg("sha256sum ana-* > sha256.sum")
+            .current_dir(&rel)
+            .status();
+        assert!(sums.unwrap().success());
+        if case == "swapped" {
+            let other = "#!/bin/sh\necho 'ana 6.6.6'\n";
+            fs::write(rel.join(format!("ana-{arch}-unknown-linux-musl")), other).unwrap();
+        }
+
+        let out = Command::new("bash")
+            .arg(&script)
+            .env("HOME", &home)
+            .env(
+                "ANAMNESIS_RELEASE_BASE",
+                format!("file://{}", rel.display()),
+            )
+            .output()
+            .unwrap();
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let there = Command::new(&old).arg("--version").output().unwrap();
+        let there = String::from_utf8_lossy(&there.stdout).to_string();
+        assert_eq!(out.status.success(), installed.is_ok(), "{case}: {said}");
+        match installed {
+            Ok(version) => {
+                assert!(said.contains(&format!("✓ installed {version}")), "{said}");
+                assert_eq!(there.trim(), version, "{case}: {said}");
+            }
+            Err(words) => {
+                for word in words {
+                    assert!(said.contains(word), "{case} without {word}: {said}");
+                }
+                assert!(!said.contains("✓ installed"), "{case}: {said}");
+                assert_eq!(there.trim(), "ana 0.0.1", "{case}: {said}");
+            }
+        }
+        let left = fs::read_dir(&bin).unwrap().count();
+        assert_eq!(left, 1, "{case} left something behind");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The installer asked for whatever its table names, and the release built what its own list names.
+#[test]
+fn the_release_builds_what_the_installer_asks_for() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let installer = fs::read_to_string(root.join("plugin/install-ana.sh")).unwrap();
+    let release = fs::read_to_string(root.join(".github/workflows/release.yml")).unwrap();
+    let named = |text: &str, key: &str| -> Vec<String> {
+        let word = |c: char| c.is_ascii_alphanumeric() || "_-".contains(c);
+        text.split(key)
+            .skip(1)
+            .map(|rest| rest.chars().take_while(|&c| word(c)).collect())
+            .filter(|name: &String| name.contains('-'))
+            .collect()
+    };
+    let mut asked = named(&installer, "target=");
+    asked.extend(named(&installer, "static="));
+    let mut built = named(&release, "target: ");
+    for list in [&mut asked, &mut built] {
+        list.sort();
+        list.dedup();
+    }
+    assert_eq!(asked.len(), 7, "{asked:?}");
+    assert_eq!(asked, built);
+}
+
 /// `ana export --anonymize` must remove every free-text field. This is the tool
 /// for publishing a real record as evidence, so a leak here is a leak of the
 /// user's actual predictions — and there is deliberately no un-anonymized mode,
@@ -2168,12 +2297,21 @@ fn workflows_name_actions_by_commit_and_keep_the_signing_token_to_themselves() {
                 continue;
             }
             let mut uses = Vec::new();
-            let mut signs = false;
+            let mut may = Vec::new();
             while let Some(line) = lines.next_if(|l| !is_job(l)) {
-                signs |= line.trim() == "id-token: write";
+                if let Some((what, _)) = line.split_once(": write") {
+                    may.push(what.trim());
+                }
+                assert!(!line.contains("write-all"), "{name} may do anything");
                 if let Some((_, action)) = line.split_once("uses: ") {
                     uses.push(action);
                 }
+            }
+            let signs = may.contains(&"id-token");
+            match name.trim() {
+                "attest:" => assert_eq!(may, ["id-token", "attestations"]),
+                "publish:" => assert_eq!(may, ["contents"]),
+                _ => assert!(may.is_empty(), "{name} may write {may:?}"),
             }
             for action in &uses {
                 let (what, commit) = action.split_once('@').unwrap();
@@ -2191,6 +2329,40 @@ fn workflows_name_actions_by_commit_and_keep_the_signing_token_to_themselves() {
     }
     assert!(actions >= 10, "{actions}");
     assert_eq!(signing, 1);
+}
+
+/// A settings file that is empty or broken ended the installer in an error of jq's or of the shell's,
+/// which named no file and did not say whether anything had been changed.
+#[cfg(unix)]
+#[test]
+fn the_installer_leaves_a_settings_file_it_cannot_read() {
+    let installer = Path::new(env!("CARGO_MANIFEST_DIR")).join("plugin/install.sh");
+    let jq = Command::new("jq").arg("--version").output();
+    if !installer.exists() || jq.is_err() {
+        return; // the installer itself requires it
+    }
+    let dir = workdir("installer-broken");
+    let file = dir.join(".claude/settings.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    for text in ["", "{\"theme\": \"dark\",}\n", "[]\n", "null\n"] {
+        fs::write(&file, text).unwrap();
+        for mode in ["--dry-run", "--uninstall", "--yes"] {
+            let out = Command::new("bash")
+                .args([installer.to_str().unwrap(), mode])
+                .env("HOME", &dir)
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(1), "{mode} {text:?}: {said}");
+            assert!(
+                said.contains(file.to_str().unwrap()) && said.contains("Nothing was changed"),
+                "{mode} {text:?}: {said}"
+            );
+            assert_eq!(fs::read_to_string(&file).unwrap(), text, "{mode}");
+            assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "{mode} {text:?}");
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// The installer says what it would change and that it changed nothing, and by then it had made

@@ -191,10 +191,21 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   script that calls a write and quotes a kept path or none (`surface::script_writes`, logged
   as `script`). Lines gain `hows`; `classes` now come from the written paths. Logging only:
   nothing the model sees changes (MEASUREMENT.md, addendum 5, note of 2026-11-27).
+- **The installer said "✓ installed" of a program that does not start.** On arm64 the 0.6.0 build
+  needs glibc 2.39, which Debian 12 and Ubuntu 22.04 do not have, nor a container made from them on
+  an Apple computer. On x86_64 it starts there, under a warning of the loader's before every answer.
+  Alpine has no glibc. `install-ana.sh` now asks the downloaded engine for its version before it
+  takes the place of the old one. Where that fails, or something else is said first, it takes the
+  static build, which was there for x86_64 all along and comes for arm64 with this release. If that
+  one does not start either, nothing is installed and the installer says so.
+- `plugin/install.sh` ended in an error of `jq`'s or of the shell's where `~/.claude/settings.json`
+  is empty or broken. It now names the file and says that nothing was changed.
 - **The release workflow ran a third party's action beside the token that signs the binaries**, and
   named it by a tag, which can be moved to other code. Every action is now named by its commit, in
   CI too, and the build attestation is made in a job of its own, where only GitHub's actions run.
-  The job that publishes can write a release and cannot sign, and the others can only read.
+  The job that publishes can write a release and cannot sign, and the others can only read. The
+  release is then installed from its own files, now on arm64 and Alpine as well, and the attestation
+  is checked there, which nothing did before.
 - CI had not run the test suite on Windows since before 0.4.0: the step printed nothing and counted
   as a success. It runs there now, with a floor of its own on the number of tests, and a red suite
   shows what cargo said on every system. Its first run found one fault: git had put Windows line

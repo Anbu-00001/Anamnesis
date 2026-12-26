@@ -22,10 +22,11 @@ jobs:
       matrix:
         include:
           - { os: ubuntu-latest,  target: x86_64-unknown-linux-gnu }
-          # Statically linked, so it runs on distros whose glibc is older than
-          # the runner's — the single most common "it won't start" report.
-          - { os: ubuntu-latest,  target: x86_64-unknown-linux-musl }
           - { os: ubuntu-latest,  target: aarch64-unknown-linux-gnu }
+          # Statically linked. `install-ana.sh` takes these where the two above do not start: on a
+          # glibc older than they need, or on Alpine, which has none.
+          - { os: ubuntu-latest,  target: x86_64-unknown-linux-musl }
+          - { os: ubuntu-latest,  target: aarch64-unknown-linux-musl }
           - { os: macos-latest,   target: x86_64-apple-darwin }
           - { os: macos-latest,   target: aarch64-apple-darwin }
           - { os: windows-latest, target: x86_64-pc-windows-msvc }
@@ -38,15 +39,17 @@ jobs:
           targets: ${{ matrix.target }}
 
       - name: musl toolchain
-        if: endsWith(matrix.target, '-musl')
+        if: matrix.target == 'x86_64-unknown-linux-musl'
         run: sudo apt-get update && sudo apt-get install -y musl-tools
 
       - name: Cross linker for aarch64 linux
-        if: matrix.target == 'aarch64-unknown-linux-gnu'
+        if: startsWith(matrix.target, 'aarch64-unknown-linux-')
         run: |
           sudo apt-get update
           sudo apt-get install -y gcc-aarch64-linux-gnu
           echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc" >> "$GITHUB_ENV"
+          # Rust brings the C library and the start files of a musl target itself.
+          echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=aarch64-linux-gnu-gcc" >> "$GITHUB_ENV"
 
       - name: Build
         run: cargo build --release --locked --bin ana --target ${{ matrix.target }}
@@ -125,41 +128,59 @@ jobs:
           files: |
             dist/*
 
-  # Every install path the README documents, on a clean machine of each OS,
-  # against THIS release. The previous version of this job ran
+  # The install paths the README documents, on a clean machine of each OS,
+  # against THIS release. (Not the one from crates.io, which is published apart from it.)
+  # The previous version of this job ran
   # `cargo install --path .`, which touches neither the published binaries nor
   # the installer the README tells people to run, so it could pass while every
   # documented install line was broken.
   smoke:
     name: smoke (${{ matrix.os }})
     needs: publish
+    permissions:
+      contents: read
+      attestations: read
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     env:
       TAG: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
+      # With a token the installer checks the build attestation too, and nothing else here does.
       - name: Prebuilt binary via install-ana.sh, pinned to this tag
         if: runner.os != 'Windows'
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          bash plugin/install-ana.sh "$TAG"
+          bash plugin/install-ana.sh "$TAG" | tee installed.txt
+          grep "build provenance verified" installed.txt
           want="${TAG#v}"; want="${want%%-*}"
           got="$("$HOME/.anamnesis/bin/ana" --version)"
           [ "$got" = "ana $want" ] || { echo "installed '$got', expected 'ana $want'"; exit 1; }
           "$HOME/.anamnesis/bin/ana" demo > /dev/null
+
+      - name: The same on Alpine, where only the static build starts
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm -v "$PWD/plugin:/plugin:ro" alpine:3 sh -c '
+            apk add -q bash curl
+            bash /plugin/install-ana.sh "$0" && "$HOME/.anamnesis/bin/ana" demo > /dev/null' "$TAG"
 
       # Claude Code runs plugin hooks through Git Bash on Windows, so the installer and
       # the hook launcher have to work there too, not only from PowerShell.
       - name: Prebuilt binary via install-ana.sh under Git Bash (Windows)
         if: runner.os == 'Windows'
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          bash plugin/install-ana.sh "$TAG"
+          bash plugin/install-ana.sh "$TAG" | tee installed.txt
+          grep "build provenance verified" installed.txt
           want="${TAG#v}"; want="${want%%-*}"
           got="$("$HOME/.anamnesis/bin/ana.exe" --version)"
           [ "$got" = "ana $want" ] || { echo "installed '$got', expected 'ana $want'"; exit 1; }

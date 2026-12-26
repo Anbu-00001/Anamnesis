@@ -30,6 +30,12 @@ done
 
 command -v jq >/dev/null 2>&1 || { echo "jq is required (brew/apt install jq)" >&2; exit 1; }
 
+if [ -f "$S" ] && ! jq -e 'type == "object"' "$S" >/dev/null 2>&1; then
+  echo "$S holds no JSON object that jq can read, so there is nowhere to put the hooks." >&2
+  echo "Nothing was changed. Put the file right, or remove it if it is empty, and run this again." >&2
+  exit 1
+fi
+
 HOOKDIR="$ANA_HOME/hooks"
 # How many of the hooks in the settings are ours. A file that is not there is not made for the
 # question: a dry run would have changed something.
