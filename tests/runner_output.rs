@@ -1427,6 +1427,52 @@ fn a_check_that_hides_how_its_test_run_ended_is_refused() {
     }
 }
 
+/// Below mocha's `2 failing` stand its titles, and what another program prints after them is its own.
+/// Everything after such a line was taken for more of them, and the names were lost.
+#[test]
+fn the_names_after_a_list_are_read_as_they_are_elsewhere() {
+    let names = |out: &str| RunFacts::of(out).failed_tests().map(|f| f.to_string());
+    let mocha = run_named("mocha-two-fail");
+    let both = format!("{}\n{}", mocha.out, run_named("pytest-1fail-3pass").out);
+    let told = names(&both).unwrap();
+    for name in mocha
+        .failed
+        .iter()
+        .chain(["test_mixed.py::test_bad".to_string()].iter())
+    {
+        assert!(told.contains(name.as_str()), "{name}: {told}");
+    }
+    let summary = "2 failing\nFAILED test_a.py::test_x - assert 3 == 4";
+    assert_eq!(names(summary).as_deref(), Some("test_a.py::test_x"));
+    // A title without an end is none, however long it goes on and whatever ends in a colon after it.
+    for between in ["\n".to_string(), "ab cd\n".repeat(300)] {
+        let late = format!("1 failing\n  1) Array\n{between}  as follows:\n");
+        assert_eq!(names(&late), None, "{} bytes", between.len());
+    }
+    let endless = format!("1 failing\n  1) Array\n{}", "ab cd\n".repeat(200_000));
+    let t = std::time::Instant::now();
+    assert_eq!(names(&endless), None);
+    assert!(t.elapsed().as_secs() < 20, "{:?}", t.elapsed());
+
+    // How many failed is no name for what did.
+    for count in [
+        "FAILED: 2 of 5 tests",
+        "FAILED 3 tests",
+        "FAIL 1/4 checks",
+        "✗ 12 failures",
+    ] {
+        assert_eq!(
+            names(&format!("{count}\n1 failed in 0.01s")),
+            None,
+            "{count}"
+        );
+    }
+    for named in ["FAIL 2 apples cost 1 euro", "✗ 3 of a kind beats two pairs"] {
+        let name = named.split_once(' ').unwrap().1;
+        assert_eq!(names(named).as_deref(), Some(name));
+    }
+}
+
 /// A script that does more than run one command exits as its author arranged, so a runner named in
 /// it lends it no rules. pytest's own 1 is a failed suite only where its words say so.
 #[test]

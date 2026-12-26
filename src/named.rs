@@ -16,6 +16,8 @@ use crate::{seen::counted, untrusted};
 const KEPT: usize = 3;
 /// How many are told apart, to count the rest.
 const COUNTED: usize = 1000;
+/// The most bytes that mocha's titles for one test are read to, if none of them ends in a colon.
+const TITLE_MAX: usize = 1000;
 
 /// A list of failures that a line above has opened.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -78,8 +80,11 @@ impl Named {
                 let first = l.split_once(") ").filter(|(n, _)| n.parse::<u32>().is_ok());
                 match first {
                     Some((_, title)) => self.title = title.to_string(),
-                    None if self.title.is_empty() || l.is_empty() => self.title.clear(),
-                    None => self.title = format!("{} {l}", self.title),
+                    // Between two titles stands what the test said, and after the last whatever else
+                    // was run.
+                    None if self.title.is_empty() => return false,
+                    None if l.is_empty() || self.title.len() > TITLE_MAX => self.title.clear(),
+                    None => self.title.extend([" ", l]),
                 }
                 if let Some(name) = self.title.strip_suffix(':') {
                     add(&mut self.tests, name);
@@ -190,7 +195,7 @@ impl Named {
 }
 
 /// Code that cargo could not build, or what a home-made check says of itself: `FAIL the login
-/// page`, `✗ rounding`. A count, as in `FAILED (failures=1)`, is no name.
+/// page`, `✗ rounding`. A count, as in `FAILED (failures=1)` or `FAILED: 2 of 5 tests`, is no name.
 fn other(l: &str) -> Option<&str> {
     if l.starts_with("error: could not compile `") {
         return l.strip_prefix("error: ")?.split(" due to ").next();
@@ -202,8 +207,18 @@ fn other(l: &str) -> Option<&str> {
     (matches!(
         word,
         "FAIL" | "FAILED" | "[FAIL]" | "✗" | "✘" | "✕" | "✖" | "×" | "❌"
-    ) && rest.starts_with(|c: char| c.is_alphanumeric() || matches!(c, '"' | '\'' | '`')))
+    ) && rest.starts_with(|c: char| c.is_alphanumeric() || matches!(c, '"' | '\'' | '`'))
+        && !is_count(rest))
     .then_some(rest)
+}
+
+/// `2 of 5 tests`, `3 tests`, `1/4 checks`: a number, or two, and the word for what is counted.
+fn is_count(s: &str) -> bool {
+    let number = |w: &str| w.chars().all(|c| c.is_ascii_digit() || c == '/');
+    let mut words = s.split_whitespace().skip_while(|w| number(w) || *w == "of");
+    let counted = words.next().unwrap_or_default().trim_end_matches("(s)");
+    let what = ["test", "check", "case", "failure", "error", "assertion"];
+    s.starts_with(|c: char| c.is_ascii_digit()) && what.contains(&counted.trim_end_matches('s'))
 }
 
 fn add(names: &mut Vec<String>, name: &str) {

@@ -803,6 +803,8 @@ pub struct SelectiveData {
 pub struct FailedMost {
     /// How many such runs named what failed.
     pub runs: usize,
+    /// Whether one of them named more than are kept of a run, so that a name may be missing here.
+    pub cut: bool,
     /// The names in [`FAILED_OFTEN`] of them or more, the most frequent first, three at the most.
     pub tests: Vec<FailedOften>,
 }
@@ -819,15 +821,16 @@ pub struct FailedOften {
 pub const FAILED_OFTEN: usize = 3;
 
 fn failed_most(graded: &[&crate::model::Claim]) -> Option<FailedMost> {
-    let mut runs = 0;
+    let (mut runs, mut cut) = (0, false);
     let mut in_runs = std::collections::BTreeMap::new();
     for c in graded {
-        // A run that was meant to fail came true.
+        // Not one that was to fail: its claim is TRUE, and nothing went wrong.
         let missed = c.outcome().is_some_and(|o| !o.happened());
         let Some(failed) = c.failed_tests.as_ref().filter(|_| missed) else {
             continue;
         };
         runs += 1;
+        cut |= failed.more > 0;
         let project = c.tags.iter().find_map(|t| t.strip_prefix("project:"));
         let project = untrusted::tag(project.unwrap_or_default());
         let names: std::collections::BTreeSet<_> = failed.names.iter().collect();
@@ -847,7 +850,7 @@ fn failed_most(graded: &[&crate::model::Claim]) -> Option<FailedMost> {
         .collect();
     tests.sort_by_key(|t| std::cmp::Reverse(t.runs));
     tests.truncate(3);
-    (!tests.is_empty()).then_some(FailedMost { runs, tests })
+    (!tests.is_empty()).then_some(FailedMost { runs, cut, tests })
 }
 
 /// One graded call, listed while there are too few for a verdict: a new user's first
@@ -2465,8 +2468,13 @@ pub fn render_data(d: &ReportData) -> String {
     if let Some(most) = &d.failed_most {
         let _ = writeln!(
             out,
-            "\n  Failed most      by name, of {} failed runs whose output named what failed",
-            most.runs
+            "\n  Failed most      by name, of {} failed runs whose output named what failed{}",
+            most.runs,
+            if most.cut {
+                " (three names a run are kept)"
+            } else {
+                ""
+            }
         );
         for t in &most.tests {
             let of = match t.project.as_str() {
@@ -3868,6 +3876,37 @@ mod tests {
         }
     }
 
+    /// A fourth name that failed in every run is not in the record, and the list may not read as if it
+    /// were all there is.
+    #[test]
+    fn what_is_not_kept_of_a_run_is_not_passed_over() {
+        let failed = |id: &str, more: usize| {
+            let mut c = binary(id, 0.8, false, &["kind:tests-pass", "project:shop"]);
+            let names = ["a", "b", "c"].map(String::from).to_vec();
+            c.failed_tests = Some(crate::model::FailedTests { names, more });
+            c
+        };
+        let page = |more: [usize; 3]| {
+            let claims = ["x", "y", "z"]
+                .iter()
+                .zip(more)
+                .map(|(id, more)| failed(id, more));
+            let ledger = Ledger {
+                claims: claims.collect(),
+                ..Ledger::default()
+            };
+            render(&ledger, None, 10, td())
+        };
+        let head = "\n  Failed most      by name, of 3 failed runs whose output named what failed";
+        let text = page([0, 0, 0]);
+        assert!(text.contains(&format!("{head}\n")), "{text}");
+        let text = page([0, 1, 0]);
+        assert!(
+            text.contains(&format!("{head} (three names a run are kept)\n")),
+            "{text}"
+        );
+    }
+
     /// One chore that fails again and again is another lesson than a dozen mistakes, and the score
     /// cannot tell them apart.
     #[test]
@@ -3917,7 +3956,7 @@ mod tests {
         let most = serde_json::to_value(most).unwrap();
         assert_eq!(
             most,
-            serde_json::json!({"runs": 5, "tests": [{"name": "docs ‹counts›", "project": "shop", "runs": 3}]})
+            serde_json::json!({"runs": 5, "cut": false, "tests": [{"name": "docs ‹counts›", "project": "shop", "runs": 3}]})
         );
     }
 
