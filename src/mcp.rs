@@ -404,6 +404,21 @@ fn tool_predict(args: &Value, ledger: &Path, who: Option<&str>) -> ToolResult {
         Some(c) => Some(crate::check::pin(c)?),
         None => None,
     };
+    let fails = match args.get("fails") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(fails)) if check.is_some() || !fails => *fails,
+        Some(Value::Bool(_)) => {
+            return Err("`fails` is about the command in `check`; give both".into())
+        }
+        Some(_) => return Err("`fails` must be true or false".into()),
+    };
+    let odd = check
+        .as_ref()
+        .and_then(|c| crate::check::at_odds(statement, c, fails));
+    let mut tags = normalize_tags(&tags);
+    if fails {
+        tags = crate::check::tags_to_fail(&tags);
+    }
 
     // Hold the exclusive lock across load and save: an MCP server and a human
     // running `ana add` in a terminal are two writers on the same file.
@@ -424,28 +439,31 @@ fn tool_predict(args: &Value, ledger: &Path, who: Option<&str>) -> ToolResult {
         resolve_by,
         // Fixed at creation and written to the file, so the evidence order is
         // auditable and cannot shift later when a default changes.
-        horizon_days: Some(crate::evidence::horizon_for(&normalize_tags(&tags))),
-        tags: normalize_tags(&tags),
+        horizon_days: Some(crate::evidence::horizon_for(&tags)),
+        tags,
         kind,
         stake,
         forecasts: vec![forecast],
         resolution: None,
         void: None,
-        check,
+        check: check.clone().filter(|_| !fails),
+        check_fails: check.filter(|_| fails),
         failed_tests: None,
         extra: crate::pin::origin_here(),
         amendments: Vec::new(),
     });
     store::save(ledger, &led).map_err(|e| e.to_string())?;
-    Ok((
-        match resolve_by {
-            Some(_) => format!("logged [{id}] \"{statement}\""),
-            None => format!(
-                "logged [{id}] \"{statement}\" — with no `by` date. It is scored, but it cannot count as evidence in the sequential test."
-            ),
-        },
-        Some(json!({ "id": id, "kind": kind })),
-    ))
+    let mut said = match resolve_by {
+        Some(_) => format!("logged [{id}] \"{statement}\""),
+        None => format!(
+            "logged [{id}] \"{statement}\" — with no `by` date. It is scored, but it cannot count as evidence in the sequential test."
+        ),
+    };
+    if let Some(odd) = odd {
+        let how = if fails { "without" } else { "with" };
+        said += &format!("\nnote: {odd}. To change it, void it and log it again {how} `fails`.");
+    }
+    Ok((said, Some(json!({ "id": id, "kind": kind }))))
 }
 
 fn tool_resolve(args: &Value, ledger: &Path) -> ToolResult {
@@ -460,7 +478,7 @@ fn tool_resolve(args: &Value, ledger: &Path) -> ToolResult {
     if led.claims[idx].is_resolved() {
         return Err(format!("[{}] is already resolved", led.claims[idx].id));
     }
-    if let Some(check) = &led.claims[idx].check {
+    if let Some(check) = led.claims[idx].pinned() {
         return Err(crate::check::pinned_message(&led.claims[idx].id, check));
     }
     let kind = led.claims[idx].kind;
@@ -1010,6 +1028,7 @@ fn tool_schemas() -> Value {
                 "kind": { "type": "string", "description": "estimate | tests-pass | bug-hypothesis | approach | compat" },
                 "stake": { "type": "number", "description": "how much this call matters (≥ 0, default 1) — weights the Brier toward consequential calls" },
                 "check": { "type": "string", "description": "the exact command that settles this claim, e.g. \"cargo test\", fixed now, before the outcome. It is then settled only by running that command through `ana run <id> -- <command>`; `resolve` refuses it." },
+                "fails": { "type": "boolean", "description": "true when the claim is that the command in `check` will FAIL, as when a new test has to catch a bug you put back. It comes true only if a test is seen to fail" },
                 "project": { "type": "string", "description": "project/repo slug" },
                 "by": { "type": "string", "description": "the date you expect to know the answer, YYYY-MM-DD. Pass this on every prediction: without it the claim cannot enter the anytime-valid evidence test." },
                 "who": { "type": "string", "description": "who is predicting; defaults to the MCP client's own name, so leave it unset unless you are logging on someone else's behalf" },

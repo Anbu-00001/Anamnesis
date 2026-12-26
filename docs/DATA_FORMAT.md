@@ -40,6 +40,7 @@ That is guarded by `a_v0_3_0_ledger_still_loads_and_reports` in
 | field | meaning |
 |---|---|
 | `check` | The exact command that settles the claim, pinned when it was logged: `cargo test`. Only compared, never executed; `ana run <id> -- <command>` runs the command it is given, and grades the claim only if it matches. Absent unless set. |
+| `check_fails` | The same for a claim that the command will fail (`--fails`). It has a field of its own because a version before 0.7.0 would grade the claim backwards; so it finds no check and refuses. Where a claim has both, `check` holds. |
 | `failed_tests` | `{names, more}`: what failed in the run that graded the claim, by the first three names its output gave, and how many there were beside them. Absent where nothing failed or nothing was named. |
 | `void` | `{at, reason}` — the question was annulled. Kept in history, excluded from every score. A resolved claim cannot be voided. Every void counts, whenever it was made: past one in ten of the settled claims (due, resolved or voided), and at least three, the verdict is withheld. |
 | `amendments` | `[{at, old_statement, new_statement, old_tags, new_tags}]` — corrections to wording or tags, pre-resolution only. |

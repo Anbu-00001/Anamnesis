@@ -7,7 +7,7 @@
 //! not find failures more easily than passes, because a trial counts them.
 
 use anamnesis::check::{pin, split_command};
-use anamnesis::hook::{judge_run, RunFacts, RunJudgement};
+use anamnesis::hook::{answer, judge_run, RunFacts, RunJudgement};
 use anamnesis::seen::{read, Seen};
 use std::path::Path;
 
@@ -633,6 +633,20 @@ fn what_ana_run_says_of_one_run_is_one_answer() {
         // Of the second run nothing was seen.
         assert_eq!(read(&two, &out), seen("unknown", "partial"), "{out}");
     }
+
+    // Of a claim that the run fails it is how the run went that counts, and not whether the claim
+    // came true.
+    let graded = "  graded from `pytest a` exiting";
+    for (said, code, outcome) in [
+        ("TRUE: it was to fail, and it did.", 1, "fail"),
+        ("FALSE: it was to fail, and it passed.", 0, "pass"),
+    ] {
+        let first = format!("[ab12cd] resolved {said}  you said 95%  →  Brier 0.003 on this one");
+        let last = format!("{graded} {code}, the command you pinned before the outcome.");
+        for out in [first.clone() + "\n" + &last, first, last] {
+            assert_eq!(read(one, &out), Seen { outcome, by: "ana" }, "{out}");
+        }
+    }
 }
 
 /// `grep -E 'test result|FAILED' | head -4` over six test binaries, the fifth of which failed.
@@ -693,14 +707,18 @@ fn grade(argv: &[String], code: i64, facts: &RunFacts) -> &'static str {
     }
 }
 
-fn graded(r: &Run) -> &'static str {
+/// The words of a captured command as `ana run` would be given them.
+fn argv(r: &Run) -> Vec<String> {
     let shells_work = r.typed.contains(['|', ';', '&', '$', '=', '*']);
-    let argv = if shells_work && !r.typed.starts_with("bash ") {
+    if shells_work && !r.typed.starts_with("bash ") {
         ["bash", "-c", &r.typed].map(String::from).to_vec()
     } else {
         split_command(&r.typed).unwrap()
-    };
-    grade(&argv, r.code, &r.facts)
+    }
+}
+
+fn graded(r: &Run) -> &'static str {
+    grade(&argv(r), r.code, &r.facts)
 }
 
 /// Where the grade is not what the run deserves. As with the reader, a new one has to be named here,
@@ -733,6 +751,98 @@ fn every_captured_run_is_graded_as_it_ended() {
         wrong.len(),
         wrong.join("\n")
     );
+}
+
+/// Runs that failed without a failed test, each read by hand. "Without the fix the new test fails"
+/// is not borne out by them.
+const FAILED_WITHOUT_A_TEST: [&str; 29] = [
+    // The code does not build.
+    "cargo-lib-compile-error",
+    "cargo-test-compile-error",
+    "dart-compile-error",
+    "flutter-compile-error",
+    "go-import-missing-package",
+    "go-package-does-not-compile",
+    "go-test-file-does-not-compile",
+    "go-vet-refuses-printf",
+    "gradle-compile-error",
+    // A file does not load, or a program was never built, by itself or beside tests that pass.
+    "ctest-one-program-missing",
+    "jest-one-file-does-not-load",
+    "jest-syntax-error",
+    "node-one-file-does-not-load",
+    "node-syntax-error",
+    "node-throw-outside-test",
+    "pytest-import-missing-name",
+    "pytest-one-unimportable-continue",
+    "pytest-syntax-error",
+    "unittest-one-module-does-not-load",
+    "unittest-syntax-error",
+    "vitest-one-file-does-not-load",
+    "vitest-syntax-error",
+    // An error that belongs to no test, a file that ran out of time, a process that died.
+    "cargo-abort",
+    "jest-worker-killed",
+    "node-file-killed",
+    "node-one-cancelled-beside-passes",
+    "node-one-cancelled-beside-passes-spec",
+    "node-test-timeout-100",
+    "vitest-error-outside-a-test",
+];
+
+/// A test did fail here, and is not read: a claim that it would is left open.
+const FAILED_TEST_NOT_READ: [&str; 2] = ["dart-reporter-json-fail", "go-json-with-failure"];
+
+#[test]
+fn a_claim_that_a_run_fails_needs_a_test_that_failed() {
+    let mut wrong = Vec::new();
+    for r in captured() {
+        let name = r.name.as_str();
+        let unread = FAILED_WITHOUT_A_TEST.contains(&name) || FAILED_TEST_NOT_READ.contains(&name);
+        let want = match graded(&r) {
+            "pass" => Some(false),
+            "fail" if !unread => Some(true),
+            _ => None,
+        };
+        let got = answer(true, &argv(&r), r.code, &r.facts).ok();
+        if got != want {
+            wrong.push(format!("{name}: {got:?}, not {want:?}"));
+        }
+        // A claim that it passes is answered as it is graded, whatever failed.
+        let passes = answer(false, &argv(&r), r.code, &r.facts).ok();
+        let grade = passes.map_or("none", |came_true| if came_true { "pass" } else { "fail" });
+        assert_eq!(grade, graded(&r), "{name}");
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+
+    // What runs no tests fails by its own exit status, also where code does not build. What may run
+    // anything does so unless a runner that is known says that it was no test.
+    let of = |cmd: &str, code, out: &str| {
+        answer(true, &split_command(cmd).unwrap(), code, &RunFacts::of(out)).ok()
+    };
+    let unbuilt = "error: could not compile `toy` (lib) due to 1 previous error";
+    let dart = "00:00 +1 -1: loading test/broken_test.dart [E]\n00:00 +1 -1: Some tests failed.";
+    for (cmd, code, out, want) in [
+        ("cargo build", 101, unbuilt, Some(true)),
+        ("cargo test", 101, unbuilt, None),
+        ("make test", 2, unbuilt, None),
+        ("make test", 2, "3 is not 4", Some(true)),
+        ("sh -c 'make lint && cargo test'", 101, unbuilt, None),
+        ("node check.js", 1, "3 is not 4", Some(true)),
+        ("node check.js", 0, "", Some(false)),
+        ("node check.js", 127, "", None),
+        (
+            "pytest -qq",
+            1,
+            "FAILED test_a.py::test_x - assert 3 == 4",
+            Some(true),
+        ),
+        ("pytest -qq", 1, "ERROR test_a.py - NameError", None),
+        // As the file that does not load was captured, here beside a test that passes.
+        ("dart test", 1, dart, None),
+    ] {
+        assert_eq!(of(cmd, code, out), want, "`{cmd}` printed {out:?}");
+    }
 }
 
 /// `nice cargo test nosuch` was graded TRUE where `cargo test nosuch` was left open: the rules of

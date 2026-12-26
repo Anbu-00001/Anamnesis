@@ -956,7 +956,7 @@ fn mcp_call(ledger: &Path, tool: &str, arguments: serde_json::Value) -> (String,
 fn every_argument_that_predict_offers_reaches_the_ledger() {
     let dir = workdir("mcpargs");
     let ledger = dir.join("ledger.json");
-    let given = serde_json::json!({
+    let mut given = serde_json::json!({
         "statement": "all tests pass", "prob": 0.8, "second_prob": 0.6, "because": "a small change",
         "reference_class": "runs like this one", "kind": "tests-pass", "project": "toy",
         "session": "2099-01-01", "model": "opus-x", "who": "somebody", "tags": ["area:core"],
@@ -976,12 +976,13 @@ fn every_argument_that_predict_offers_reaches_the_ledger() {
         .keys()
     {
         let of_the_other_kind = ["interval", "level"].contains(&name.as_str());
+        let below = name == "fails";
         assert!(
-            given.get(name).is_some() || of_the_other_kind,
+            given.get(name).is_some() || of_the_other_kind || below,
             "{name} is on offer and is not tried here"
         );
     }
-    let (said, failed) = mcp_call(&ledger, "predict", given);
+    let (said, failed) = mcp_call(&ledger, "predict", given.clone());
     assert!(!failed, "{said}");
     let raw = fs::read_to_string(&ledger).unwrap();
     for part in [
@@ -997,10 +998,15 @@ fn every_argument_that_predict_offers_reaches_the_ledger() {
         "\"area:core\"",
         "\"2099-01-02\"",
         "\"stake\": 3.0",
-        "\"cargo test\"",
+        "\"check\": \"cargo test\"",
     ] {
         assert!(raw.contains(part), "{part} did not arrive:\n{raw}");
     }
+    given["fails"] = true.into();
+    let (said, failed) = mcp_call(&ledger, "predict", given);
+    assert!(!failed, "{said}");
+    let raw = fs::read_to_string(&ledger).unwrap();
+    assert!(raw.contains("\"check_fails\": \"cargo test\""), "{raw}");
     let _ = fs::remove_dir_all(&dir);
 }
 

@@ -620,15 +620,19 @@ fn a_cargo_error_that_is_not_a_failing_suite_is_not_graded() {
 #[test]
 fn the_hook_leaves_a_pinned_claim_alone() {
     let s = setup("pinned");
-    let mut v: serde_json::Value =
+    let v: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&s.ledger).unwrap()).unwrap();
-    v["claims"][0]["check"] = "cargo test".into();
-    fs::write(&s.ledger, v.to_string()).unwrap();
-    hook(&s, "post-tool", &fixture("pass_cargo_test"));
-    assert!(
-        resolution(&s).is_none(),
-        "a hook graded a claim that is pinned to `ana run`"
-    );
+    // Pinned to pass, and pinned to fail.
+    for field in ["check", "check_fails"] {
+        let mut v = v.clone();
+        v["claims"][0][field] = "cargo test".into();
+        fs::write(&s.ledger, v.to_string()).unwrap();
+        hook(&s, "post-tool", &fixture("pass_cargo_test"));
+        assert!(
+            resolution(&s).is_none(),
+            "a hook graded a claim that is pinned to `ana run` by `{field}`"
+        );
+    }
     let _ = fs::remove_dir_all(&s.dir);
 }
 

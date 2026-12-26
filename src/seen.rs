@@ -41,8 +41,11 @@ pub struct Seen {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mark {
     Pass,
-    /// Tests ran, and not all of them passed.
+    /// A test ran and failed.
     Fail,
+    /// Tests ran and something failed that need not be one of them: a file that does not load
+    /// beside others that pass.
+    Short,
     /// It ended badly before any test passed or was counted as failed: a file that does not
     /// load, code that does not build. The cause may be the code, or the machine.
     Broken,
@@ -54,7 +57,12 @@ enum Mark {
 
 impl Mark {
     fn bad(self) -> bool {
-        matches!(self, Mark::Fail | Mark::Broken | Mark::Stopped)
+        self.ran_badly() || matches!(self, Mark::Broken | Mark::Stopped)
+    }
+
+    /// Tests ran, and that did not end well.
+    fn ran_badly(self) -> bool {
+        matches!(self, Mark::Fail | Mark::Short)
     }
 }
 
@@ -63,8 +71,10 @@ impl Mark {
 pub(crate) struct Ended {
     /// Tests passed.
     pub passed: bool,
-    /// Tests ran, and not all of them passed.
+    /// Tests ran, and that did not end well.
     pub failed: bool,
+    /// One that ran failed, and not only a file that does not load or a package that does not build.
+    pub test_failed: bool,
     /// A runner ended badly before any test passed or was counted as failed.
     pub broke: bool,
     /// There are closing lines, and each says that nothing was tested.
@@ -109,7 +119,7 @@ pub fn read(cmd: &str, out: &str) -> Seen {
     };
     let pass = marks.contains(&Mark::Pass);
     // What was cut short has no end. A test that had failed by then still did.
-    if r.cut && !marks.contains(&Mark::Fail) {
+    if r.cut && !marks.iter().any(|m| m.ran_badly()) {
         return seen("unknown", if pass { "partial" } else { "none" });
     }
     match (marks.iter().any(|m| m.bad()), pass) {
@@ -190,14 +200,17 @@ pub(crate) struct Reader {
     /// A line above the closing one counted or named a test that failed, which tells a runner's
     /// `1 failed` file from one that did not load.
     counted: bool,
+    /// A test that failed was listed by its own name where no closing line may count it: pytest's
+    /// `-qq` has none, and `1 error` may be a test's broken fixture as well as a file.
+    listed: bool,
     /// The code under a build tool's tests did not compile.
     uncompiled: bool,
     /// Something from outside stopped the run, so what it had not finished is unknown
     /// ([`cut_short`]).
     cut: bool,
-    /// What failed may be no test: unittest puts one of its own in the place of a module it
+    /// How much of what failed is no test: unittest puts one of its own in the place of a module it
     /// cannot import, and ctest counts a test whose program was never built.
-    unloaded: bool,
+    unloaded: u64,
     /// The name such a test of unittest's stands for, how many of them stand for a name that is
     /// not there ([`not_there`]), and whether nothing else went wrong.
     stands_for: String,
@@ -243,8 +256,12 @@ impl Reader {
             .split_once(": ")
             .is_some_and(|(_, what)| what.ends_with(" [E]") && !what.starts_with("loading "));
         self.counted |= l.starts_with("> There were failing tests."); // gradle
+        self.listed |= (l.starts_with("FAILED ") || l.starts_with("ERROR ")) && l.contains("::");
         self.uncompiled |= l.starts_with("> Compilation failed; see the compiler ");
-        self.unloaded |= l.contains("(unittest.loader._FailedTest") || l.contains("***Not Run");
+        self.unloaded += u64::from(
+            l.starts_with("ERROR: ") && l.contains("(unittest.loader._FailedTest")
+                || l.contains("***Not Run"),
+        );
         if let Some((name, _)) = l
             .strip_prefix("ERROR: ")
             .and_then(|r| r.split_once(" (unittest.loader._FailedTest"))
@@ -294,7 +311,7 @@ impl Reader {
             return true;
         }
         if l == "FAIL" && self.go {
-            self.runner.push(Mark::Fail);
+            self.runner.push(Mark::Short);
             return true;
         }
         if let Some(m) = surefire(l) {
@@ -310,7 +327,7 @@ impl Reader {
         // vitest's line for an error thrown outside any test, which fails a run whose files all
         // passed. After a pass there is no such line, so without the files' own it is not read.
         if l.strip_prefix("Errors ").and_then(counted).is_some() && !self.runner.is_empty() {
-            self.runner.push(Mark::Fail);
+            self.runner.push(Mark::Short);
             return true;
         }
         if let Some((failed, total)) = ctest(l) {
@@ -318,8 +335,9 @@ impl Reader {
                 0 if total == 0 => Mark::Empty,
                 0 => Mark::Pass,
                 // The program of a test was never built.
-                n if n == total && self.unloaded => Mark::Broken,
-                _ => Mark::Fail,
+                n if n > self.unloaded => Mark::Fail,
+                n if n == total => Mark::Broken,
+                _ => Mark::Short,
             });
             return true;
         }
@@ -361,8 +379,9 @@ impl Reader {
             match (self.astray, errors >= ran) {
                 (true, true) => Mark::Empty,
                 (true, false) => Mark::Pass,
-                (false, true) if self.unloaded => Mark::Broken,
-                _ => Mark::Fail,
+                _ if errors > self.unloaded => Mark::Fail,
+                (false, true) => Mark::Broken,
+                (false, false) => Mark::Short,
             }
         } else if l.starts_with("FAILED (") {
             Mark::Fail
@@ -424,7 +443,7 @@ impl Reader {
     /// node and bun count a file that does not load as one failed test.
     fn short_of_a_pass(&self) -> Mark {
         if self.passes > 0 {
-            Mark::Fail
+            Mark::Short
         } else {
             Mark::Broken
         }
@@ -502,7 +521,8 @@ impl Reader {
     }
 
     /// What `ana run` says of a grade: `[ab12cd] resolved TRUE.  you said 90%  →  …`, then ``
-    /// graded from `cargo test` exiting 0, …``, which is all that `| tail -1` leaves of it.
+    /// graded from `cargo test` exiting 0, …``, which is all that `| tail -1` leaves of it. Where the
+    /// claim was that the run fails, TRUE says that it did.
     fn ana_run(&mut self, l: &str) -> bool {
         let mark = |pass| if pass { Mark::Pass } else { Mark::Fail };
         if let Some((_, rest)) = l
@@ -510,10 +530,12 @@ impl Reader {
             .and_then(|r| r.split_once("] resolved "))
             .filter(|(id, _)| !id.contains(' '))
         {
-            let pass = rest.starts_with("TRUE.  you said ");
-            if !pass && !rest.starts_with("FALSE.  you said ") {
-                return false;
-            }
+            let said = rest.split("  you said ").next().unwrap_or_default();
+            let pass = match said {
+                "TRUE." | "FALSE: it was to fail, and it passed." => true,
+                "FALSE." | "TRUE: it was to fail, and it did." => false,
+                _ => return false,
+            };
             self.ana.push(mark(pass));
             self.told = true;
             return true;
@@ -549,6 +571,7 @@ impl Reader {
         self.stopped |= other.stopped;
         self.named |= other.named;
         self.counted |= other.counted;
+        self.listed |= other.listed;
         self.uncompiled |= other.uncompiled;
         self.cut |= other.cut;
         self.astray |= other.astray;
@@ -557,10 +580,12 @@ impl Reader {
     /// What the lines say together.
     pub(crate) fn ended(&self) -> Ended {
         let has = |m| self.runner.contains(&m);
-        let failed = has(Mark::Fail) || self.counted && self.runner.iter().any(|m| m.bad());
+        let failed = self.runner.iter().any(|m| m.ran_badly())
+            || self.counted && self.runner.iter().any(|m| m.bad());
         Ended {
             passed: has(Mark::Pass),
             failed,
+            test_failed: has(Mark::Fail) || self.counted || self.listed,
             broke: !failed && (has(Mark::Broken) || has(Mark::Stopped) && self.uncompiled),
             empty: !self.runner.is_empty() && self.runner.iter().all(|m| *m == Mark::Empty),
             cut: self.cut,
@@ -591,7 +616,8 @@ fn tally<'a>(parts: impl Iterator<Item = &'a str>, files: bool) -> Option<Mark> 
         known = true;
     }
     known.then_some(match (failed, errors, passed) {
-        (true, ..) | (_, true, true) => Mark::Fail,
+        (true, ..) => Mark::Fail,
+        (_, true, true) => Mark::Short,
         (_, true, false) => Mark::Broken,
         (_, _, true) => Mark::Pass,
         _ => Mark::Empty,
@@ -705,7 +731,7 @@ fn dart(l: &str) -> Option<Mark> {
         "All tests passed!" | "All other tests passed!" => Some(Mark::Pass),
         // A file that does not load is one failure, as a test is.
         "Some tests failed." if counts.starts_with("+0") => Some(Mark::Broken),
-        "Some tests failed." => Some(Mark::Fail),
+        "Some tests failed." => Some(Mark::Short),
         "All tests skipped." | "No tests ran." => Some(Mark::Empty),
         _ => None,
     }

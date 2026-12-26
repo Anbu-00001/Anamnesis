@@ -20,6 +20,13 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   ctest, and for a check of your own from lines like `FAIL the login page`. They stay in the
   ledger: no log and no anonymous export has them.
 
+- **`--fails`, for a run that should fail.** "Without the fix the new test fails" could only be
+  pinned upside down, as a claim that the tests pass, and was then graded backwards or thrown away.
+  With `ana add "..." --prob 0.95 --fails --check "npm test"` it comes TRUE if a test is seen to
+  fail. A file that does not build or load leaves it open, since it tested nothing. An older `ana`
+  refuses such a claim, which it would have graded backwards. `ana add` says so when a sentence and
+  its pin say opposite things. MCP's `predict` takes `fails`.
+
 ### Fixed
 
 - **The outcome log could not say how real test runs ended.** `graded` in `outcomes.jsonl` needs

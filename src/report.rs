@@ -1443,7 +1443,7 @@ impl ReportData {
                     auto_pinned: resolved_claims
                         .iter()
                         .filter(|c| {
-                            c.check.is_some()
+                            c.pinned().is_some()
                                 && c.resolution.as_ref().and_then(|r| r.resolved_by)
                                     == Some(crate::model::ResolvedBy::Auto)
                         })
@@ -3811,6 +3811,7 @@ mod tests {
             }),
             void: None,
             check: None,
+            check_fails: None,
             failed_tests: None,
             extra: Default::default(),
             amendments: Vec::new(),
@@ -3842,6 +3843,7 @@ mod tests {
             }),
             void: None,
             check: None,
+            check_fails: None,
             failed_tests: None,
             extra: Default::default(),
             amendments: Vec::new(),

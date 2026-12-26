@@ -194,6 +194,13 @@ stays open. A script that hides how its tests ended is refused as a check.
 `&&`. One that ends in a program of your own, as `cargo test || ./check.py` does, is graded by
 that program.
 
+Where the run should fail, because a new test has to catch the bug you just put back, add
+`--fails`. The claim then comes TRUE only if a test is seen to fail. A file that does not build or
+load tests nothing, so it leaves the claim open. A command that runs no tests, or a script with
+words of its own, fails by its exit status. The command is stored as `check_fails`: a version before
+0.7.0 finds no check there and refuses, where it would have graded the claim backwards. If your
+sentence says the opposite of its pin, `ana add` tells you so.
+
 A run that is graded FALSE leaves the names of what failed with the claim: the first three, and
 how many more there were. `ana run` prints them above its last line, so they are still there after
 `| tail -3`, and `ana show` gives them again. `ana report` lists a name that stands in three failed

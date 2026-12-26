@@ -14,6 +14,8 @@ At the start of a non-trivial task, and whenever you make a falsifiable claim yo
 are not certain of. The high-value ones:
 
 - **`kind:tests-pass`** — "the tests/build will pass first try" (`--prob`).
+- **`kind:tests-fail`** — "without the fix the new test fails" (`--prob`, with
+  `--check "<command>" --fails`).
 - **`kind:estimate`** — effort: "≤ N tool calls", "under an hour" (`--interval`).
 - **`kind:bug-hypothesis`** — "the bug is in X" (`--prob`).
 - **`kind:approach`** — "this approach will work" (`--prob`).

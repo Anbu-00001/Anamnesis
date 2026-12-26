@@ -110,6 +110,7 @@ pub fn record(
         resolution: None,
         void: None,
         check: None,
+        check_fails: None,
         failed_tests: None,
         extra,
         amendments: Vec::new(),

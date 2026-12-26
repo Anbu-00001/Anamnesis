@@ -246,6 +246,11 @@ pub struct Claim {
     /// serialised when absent, so existing ledgers stay byte-identical.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check: Option<String>,
+    /// The same for a claim that the command will *fail*: "without the fix the new test fails". It
+    /// has a field of its own because an older version reads `check` as "this passes" and would
+    /// grade the claim backwards. This one it does not know, so it finds nothing pinned and refuses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_fails: Option<String>,
     /// What failed in the run that graded this claim. It stands beside the resolution and not in
     /// it, because an older version keeps the fields of a claim it does not know, and drops those
     /// of a resolution.
@@ -394,10 +399,21 @@ impl Claim {
     /// words as a shell would, equals the words given. This is a guard on honesty, not a
     /// security boundary: nothing is executed on the strength of it.
     pub fn check_matches(&self, argv: &[String]) -> bool {
-        match &self.check {
+        match self.pinned() {
             Some(check) => crate::check::split_command(check).is_ok_and(|words| words == argv),
             None => false,
         }
+    }
+
+    /// The command this claim is pinned to, however it is to end.
+    pub fn pinned(&self) -> Option<&str> {
+        self.check.as_deref().or(self.check_fails.as_deref())
+    }
+
+    /// Whether the claim is that its command will fail. With both fields, `check` holds, as it does
+    /// for an older version.
+    pub fn is_to_fail(&self) -> bool {
+        self.check.is_none() && self.check_fails.is_some()
     }
 
     pub fn is_due(&self, today: NaiveDate) -> bool {
@@ -634,6 +650,30 @@ mod tests {
         Utc.with_ymd_and_hms(y, m, d, 12, 0, 0).unwrap()
     }
 
+    /// An older version knows `check` alone, so where a ledger has both that is the one that holds.
+    #[test]
+    fn a_claim_is_pinned_to_pass_or_to_fail_and_to_pass_if_both() {
+        let of = |pins: serde_json::Value| -> (Option<String>, bool, bool) {
+            let mut c = serde_json::json!({
+                "id": "a", "statement": "s", "created_at": "2026-01-01T00:00:00Z", "forecasts": []
+            });
+            let fields = c.as_object_mut().unwrap();
+            fields.extend(pins.as_object().unwrap().clone());
+            let c: Claim = serde_json::from_value(c).unwrap();
+            let pytest = ["pytest", "-q"].map(String::from);
+            let pinned = c.pinned().map(String::from);
+            (pinned, c.is_to_fail(), c.check_matches(&pytest))
+        };
+        let test = || Some("pytest  -q".to_string());
+        assert_eq!(of(serde_json::json!({})), (None, false, false));
+        let pass = serde_json::json!({"check": "pytest  -q"});
+        assert_eq!(of(pass), (test(), false, true));
+        let fail = serde_json::json!({"check_fails": "pytest  -q"});
+        assert_eq!(of(fail), (test(), true, true));
+        let both = serde_json::json!({"check": "pytest  -q", "check_fails": "make"});
+        assert_eq!(of(both), (test(), false, true));
+    }
+
     fn binary_forecast(p: f64) -> Forecast {
         Forecast {
             at: ts(2025, 1, 1),
@@ -663,6 +703,7 @@ mod tests {
             }),
             void: None,
             check: None,
+            check_fails: None,
             failed_tests: None,
             extra: Default::default(),
             amendments: Vec::new(),
@@ -721,6 +762,7 @@ mod tests {
             }),
             void: None,
             check: None,
+            check_fails: None,
             failed_tests: None,
             extra: Default::default(),
             amendments: Vec::new(),

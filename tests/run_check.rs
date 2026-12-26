@@ -625,14 +625,56 @@ fn mcp_can_pin_a_check_and_refuses_to_resolve_it_by_hand() {
         .to_string();
     assert_eq!(claim(&ledger, &id)["check"], "cargo test");
 
-    let resolve = format!(
-        r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"resolve","arguments":{{"id":"{id}","outcome":"yes"}}}}}}"#
-    );
-    let r = mcp(&ledger, &[resolve]);
+    let resolve = |id: &str| {
+        format!(
+            r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"resolve","arguments":{{"id":"{id}","outcome":"yes"}}}}}}"#
+        )
+    };
+    let r = mcp(&ledger, &[resolve(&id)]);
     let text = r[0]["result"]["content"][0]["text"].as_str().unwrap();
     assert_eq!(r[0]["result"]["isError"], true, "{text}");
     assert!(text.contains(&format!("ana run {id} --")), "{text}");
     assert!(outcome(&ledger, &id).is_none());
+
+    // The same for one that is to fail, which nothing but true or false can say.
+    let predict = |more: &str| {
+        let args = r#""statement":"the suite passes","prob":0.8,"by":"2099-01-01""#;
+        format!(
+            r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"predict","arguments":{{{args},"kind":"tests-pass",{more}}}}}}}"#
+        )
+    };
+    let r = mcp(&ledger, &[predict(r#""check":"cargo test","fails":true"#)]);
+    let said = r[0]["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        said.contains("note: your sentence says it passes, but with --fails"),
+        "{said}"
+    );
+    let id = r[0]["result"]["structuredContent"]["id"].as_str().unwrap();
+    let c = claim(&ledger, id);
+    assert_eq!(
+        (c.get("check"), &c["check_fails"]),
+        (None, &"cargo test".into())
+    );
+    assert!(
+        c["tags"]
+            .as_array()
+            .unwrap()
+            .contains(&"kind:tests-fail".into()),
+        "{c}"
+    );
+    assert_eq!(c["horizon_days"], 1);
+    let r = mcp(&ledger, &[resolve(id)]);
+    assert_eq!(r[0]["result"]["isError"], true);
+    let before = fs::read_to_string(&ledger).unwrap();
+    for wrong in [r#""fails":true"#, r#""check":"cargo test","fails":"yes""#] {
+        let r = mcp(&ledger, &[predict(wrong)]);
+        let said = r[0]["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            r[0]["result"]["isError"] == true && said.contains("`fails`"),
+            "{said}"
+        );
+    }
+    assert_eq!(fs::read_to_string(&ledger).unwrap(), before);
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -795,6 +837,143 @@ fn a_failed_run_keeps_and_shows_what_failed() {
     for name in names {
         assert!(!dump.contains(name), "{name} left with the export:\n{dump}");
     }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// "Without the fix the new test fails" could only be pinned upside down, as a claim that the suite
+/// passes, and was then graded backwards or thrown away.
+#[test]
+fn a_claim_that_a_test_fails_comes_true_when_one_does() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = workdir("tofail");
+    let ledger = dir.join("l.json");
+    // pytest as it was captured: what it printed, and its exit status.
+    let pytest = dir.join("pytest");
+    let stub = "#!/bin/sh\nd=$(dirname \"$0\")\ncat \"$d/out\"\nexit \"$(cat \"$d/code\")\"\n";
+    fs::write(&pytest, stub).unwrap();
+    fs::set_permissions(&pytest, fs::Permissions::from_mode(0o755)).unwrap();
+    let env = format!("PATH={}:/usr/bin:/bin", dir.display());
+    let run = ["env", &env, "pytest", "-q"];
+    let check = run.join(" ");
+    let add = |statement: &str, more: &[&str]| {
+        let args = ["add", statement, "--prob", "0.95", "--by", "2099-01-01"];
+        text(&ana(&ledger, &[&args, more].concat()))
+    };
+    let pinned = |statement: &str| {
+        let tags = "kind:tests-pass,kind:audited,project:shop";
+        let (out, err) = add(statement, &["--tags", tags, "--fails", "--check", &check]);
+        let id = out.split(['[', ']']).nth(1);
+        (id.unwrap_or_else(|| panic!("{err}")).to_string(), out, err)
+    };
+    let end = |id: &str, name: &str, code: i32, json: &[&str]| {
+        fs::write(dir.join("out"), printed(name)).unwrap();
+        fs::write(dir.join("code"), code.to_string()).unwrap();
+        let o = ana(&ledger, &[json, &["run", id, "--"], &run].concat());
+        assert_eq!(o.status.code(), Some(code), "{name}");
+        text(&o)
+    };
+
+    // An older version finds nothing pinned here, and refuses to grade it. It would read `check` as
+    // "this passes", and `kind:tests-pass` as leave to settle the claim by the next run that does.
+    let (id, out, err) = pinned("without the fix the new test fails");
+    assert!(
+        out.contains("`, which is to fail: settle it with `ana run"),
+        "{out}"
+    );
+    assert_eq!(err, "");
+    let c = claim(&ledger, &id);
+    assert_eq!(
+        (c.get("check"), &c["check_fails"]),
+        (None, &serde_json::json!(check))
+    );
+    let tags = ["kind:tests-fail", "kind:audited", "project:shop"];
+    assert_eq!(c["tags"], serde_json::json!(tags));
+    assert_eq!(c["horizon_days"], 1);
+    let (shown, _) = text(&ana(&ledger, &["show", &id]));
+    assert!(
+        shown.contains("`, which is to fail — settle it with: ana run"),
+        "{shown}"
+    );
+    let (_, err) = text(&ana(&ledger, &["resolve", &id, "yes"]));
+    assert!(
+        err.contains("settled only by running that command"),
+        "{err}"
+    );
+
+    // A file that does not load is no failed test: open, with the reason.
+    let (_, err) = end(&id, "pytest-syntax-error", 2, &[]);
+    assert!(
+        err.contains("exited 2, but no test was seen to fail"),
+        "{err}"
+    );
+    assert_eq!(outcome(&ledger, &id), None);
+
+    let (out, _) = end(&id, "pytest-1fail-3pass", 1, &[]);
+    let last: Vec<&str> = out.lines().rev().take(3).collect();
+    let verdict = "] resolved TRUE: it was to fail, and it did.  you said 95%  →  Brier 0.003";
+    assert!(last[2].contains(verdict), "{out}");
+    assert_eq!(last[1], "  failed: test_mixed.py::test_bad");
+    assert!(
+        last[0].contains("` exiting 1, the command you pinned"),
+        "{out}"
+    );
+    assert_eq!(outcome(&ledger, &id).as_deref(), Some("true"));
+    let names = serde_json::json!({"names": ["test_mixed.py::test_bad"]});
+    assert_eq!(claim(&ledger, &id)["failed_tests"], names);
+
+    // It passes all the same.
+    let (id, ..) = pinned("without the fix the new test fails");
+    let (out, _) = end(&id, "pytest-3pass", 0, &[]);
+    assert!(
+        out.contains("] resolved FALSE: it was to fail, and it passed.  you said 95%"),
+        "{out}"
+    );
+    assert_eq!(outcome(&ledger, &id).as_deref(), Some("false"));
+    assert_eq!(claim(&ledger, &id).get("failed_tests"), None);
+    let (id, ..) = pinned("without the fix the new test fails");
+    let (out, _) = end(&id, "pytest-1fail-3pass", 1, &["--json"]);
+    let reply = &out[out.find("{\n").unwrap_or_else(|| panic!("{out}"))..];
+    let reply: serde_json::Value = serde_json::from_str(reply).unwrap();
+    assert_eq!(
+        (&reply["outcome"], &reply["to_fail"]),
+        (&true.into(), &true.into())
+    );
+
+    // The report counts them among the pinned.
+    let (report, _) = text(&ana(&ledger, &["--json", "report"]));
+    let report: serde_json::Value = serde_json::from_str(&report).unwrap();
+    assert_eq!(
+        report["resolution_discipline"]["auto_pinned"], 3,
+        "{report}"
+    );
+
+    // The switch is about a command, and without one there is nothing to fail.
+    let before = fs::read_to_string(&ledger).unwrap();
+    let (_, err) = add("the new test fails", &["--fails"]);
+    assert!(err.contains("--check <COMMAND>"), "{err}");
+    assert_eq!(fs::read_to_string(&ledger).unwrap(), before);
+
+    // A sentence that says the opposite of its pin is worth a word before the run.
+    let (out, err) = add(
+        "without the fix the new test fails",
+        &["--check", "cargo test"],
+    );
+    let id = out.split(['[', ']']).nth(1).unwrap();
+    assert!(
+        err.starts_with("note: your sentence says it fails, but without --fails"),
+        "{err}"
+    );
+    assert!(err.contains(&format!("ana void {id} --reason")), "{err}");
+    assert!(err.ends_with("and log it again with --fails.\n"), "{err}");
+    let (_, err) = add("the suite passes", &["--fails", "--check", "cargo test"]);
+    assert!(
+        err.starts_with("note: your sentence says it passes, but with --fails"),
+        "{err}"
+    );
+    assert!(
+        err.ends_with("and log it again without --fails.\n"),
+        "{err}"
+    );
     let _ = fs::remove_dir_all(&dir);
 }
 

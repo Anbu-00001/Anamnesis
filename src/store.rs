@@ -497,6 +497,7 @@ mod tests {
                 }),
                 void: None,
                 check: None,
+                check_fails: None,
                 failed_tests: None,
                 extra: Default::default(),
                 amendments: Vec::new(),

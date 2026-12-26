@@ -116,7 +116,7 @@ calls there is no verdict; the report lists the calls graded so far instead.
 | `ana resolve <id> yes` | record what happened |
 | `ana report` | the calibration report; `--plain`, `--json`, `--html`, `--badge` |
 | `ana decide --prob 0.7 --stake 5` | proceed, verify or abstain, corrected by your record |
-| `ana add ... --check "cargo test"` then `ana run <id> -- cargo test` | a prediction graded by the command's own exit status |
+| `ana add ... --check "cargo test"` then `ana run <id> -- cargo test` | a prediction graded by the command's own exit status; `--fails` for one that should fail |
 | `ana import history.csv` | bring an existing history (`statement, prob, created, resolve_by, outcome, resolved_at, tags`); a second run would log every row again |
 | `ana void`, `ana amend`, `ana list`, `ana show`, `ana where` | annul, fix a typo, browse, find your files |
 

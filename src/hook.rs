@@ -1169,6 +1169,46 @@ pub fn judge_run(argv: &[String], code: i64, facts: &RunFacts) -> RunJudgement {
     }
 }
 
+/// What the end of a command says of the claim that is pinned to it: whether it came true, or why
+/// that stays open. `to_fail` is for a claim that the command will fail.
+///
+/// That is more than the opposite of passing. "Without the fix the new test fails" is borne out by a
+/// test that ran and failed. Where the code does not build or a file does not load, no test ran, and
+/// the claim is as open as before. A command that runs no tests, such as `cargo build` or a script,
+/// fails by its own exit status, as it passes by it.
+pub fn answer(
+    to_fail: bool,
+    argv: &[String],
+    code: i64,
+    facts: &RunFacts,
+) -> Result<bool, &'static str> {
+    match judge_run(argv, code, facts) {
+        RunJudgement::NotGraded(why) => Err(why),
+        RunJudgement::Passed => Ok(!to_fail),
+        RunJudgement::Failed if to_fail && !failed_a_test(argv, facts) => {
+            Err("no test was seen to fail (a file that does not build or load tests nothing)")
+        }
+        RunJudgement::Failed => Ok(to_fail),
+    }
+}
+
+/// Whether a test failed in a run that ended badly, as its runner says. What runs a script of the
+/// project's own (`npm test`, `make test`) may print anything, and is taken at its exit status
+/// where no runner that is known here has spoken.
+fn failed_a_test(argv: &[String], facts: &RunFacts) -> bool {
+    let words = crate::check::effective(argv);
+    let toks: Vec<&str> = words.iter().map(String::as_str).collect();
+    let script = crate::pin::script_at(&toks).and_then(|at| toks.get(at));
+    let runner = runner_of(&toks);
+    let tests = runner.is_some()
+        || crate::pin::other_runner(&toks).is_some()
+        || script.is_some_and(|s| crate::pin::runs_in(s).all > 0);
+    let known = matches!(runner, Some(Runner::Cargo | Runner::Other)) && !lets_off(&toks);
+    let ended = facts.closing.ended();
+    let spoke = ended.failed || ended.broke || facts.compile_error;
+    !tests || ended.test_failed || !known && !spoke
+}
+
 /// What a post-tool event says about the claim it might settle.
 enum Grade {
     /// The runner's own exit status, taken from the event it arrived as, and what failed.
@@ -1721,7 +1761,7 @@ fn auto_resolve(
         }
         // A pinned claim is settled by `ana run` and by nothing else: a hook grading
         // it from whichever test happened to run would be the escape pinning closes.
-        if c.check.is_some() {
+        if c.pinned().is_some() {
             continue;
         }
         if !c.tags.iter().any(|t| t == &project) {

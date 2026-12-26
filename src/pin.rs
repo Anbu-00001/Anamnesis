@@ -673,7 +673,7 @@ fn recent_open_pin(ledger: &Ledger) -> Option<&Claim> {
     ledger
         .claims
         .iter()
-        .filter(|c| c.is_open() && !c.is_void() && c.check.is_some() && c.created_at > cutoff)
+        .filter(|c| c.is_open() && !c.is_void() && c.pinned().is_some() && c.created_at > cutoff)
         .max_by_key(|c| c.created_at)
 }
 
@@ -1372,7 +1372,7 @@ pub fn pre_tool(input: &Value, ledger: &Ledger, ledger_path: &Path) -> Option<Va
         Some(c) => format!(
             "anamnesis: you already logged the pinned prediction [{id}], but this is the bare command, so no one would grade it. Nothing was run. Run it as: ana run {id} -- {check} (from the directory the tests run in). It takes the verdict from the exit status and prints the command's own output. (Said once per session.)",
             id = untrusted::tag(&c.id),
-            check = untrusted::line(c.check.as_deref().unwrap_or(""), untrusted::MAX_LINE),
+            check = untrusted::line(c.pinned().unwrap_or(""), untrusted::MAX_LINE),
         ),
         None => {
             let cmd_for_pin = suggested(&plain);

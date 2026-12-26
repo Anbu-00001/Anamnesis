@@ -113,6 +113,10 @@ enum Cmd {
         /// which grades it from the command's own exit status; `ana resolve` refuses it.
         #[arg(long, value_name = "COMMAND")]
         check: Option<String>,
+        /// The claim is that this command will FAIL, as when a new test has to catch a bug.
+        /// TRUE only if a test is seen to fail: code that does not build settles nothing
+        #[arg(long, requires = "check")]
+        fails: bool,
     },
     /// Run the command a claim was pinned to, and grade the claim from its exit status
     Run {
@@ -394,7 +398,6 @@ fn main() -> ExitCode {
 /// command that is not the pinned one is refused *before* it is run. And the pinned text
 /// is only compared, never executed: the command that runs is the one the caller typed.
 fn cmd_run(cli: &Cli, id: &str, command: &[String]) -> Result<ExitCode, String> {
-    use anamnesis::hook::{judge_run, RunJudgement};
     use anamnesis::model::{collapse_spaces, ResolvedBy};
 
     let path = data_path(cli)?;
@@ -413,7 +416,7 @@ fn cmd_run(cli: &Cli, id: &str, command: &[String]) -> Result<ExitCode, String> 
             "[{cid}] is a numeric claim; an exit status settles a yes/no claim"
         ));
     }
-    let Some(check) = c.check.clone() else {
+    let Some(check) = c.pinned() else {
         return Err(format!(
             "[{cid}] has no check pinned, so there is nothing to hold the command to. Log a claim with --check \"<command>\", or settle this one with `ana resolve`."
         ));
@@ -421,10 +424,11 @@ fn cmd_run(cli: &Cli, id: &str, command: &[String]) -> Result<ExitCode, String> 
     if !c.check_matches(command) {
         return Err(format!(
             "[{cid}] is pinned to `{}`, and you gave `{}`. Nothing was run. The command is fixed when the claim is logged so that it cannot be chosen once the outcome is known.",
-            line(&check, MAX_LINE),
+            line(check, MAX_LINE),
             line(&command.join(" "), MAX_LINE)
         ));
     }
+    let to_fail = c.is_to_fail();
     drop(ledger);
 
     let ran = anamnesis::check::run_command(command)
@@ -438,10 +442,9 @@ fn cmd_run(cli: &Cli, id: &str, command: &[String]) -> Result<ExitCode, String> 
     // The command's own code is ana's, so `ana run -- cargo test` can stand in for it.
     let exit = ExitCode::from(anamnesis::check::exit_byte(code));
     let cmdline = collapse_spaces(&command.join(" "));
-    let happened = match judge_run(command, i64::from(code), &ran.facts) {
-        RunJudgement::Passed => true,
-        RunJudgement::Failed => false,
-        RunJudgement::NotGraded(why) => {
+    let happened = match anamnesis::hook::answer(to_fail, command, i64::from(code), &ran.facts) {
+        Ok(came_true) => came_true,
+        Err(why) => {
             eprintln!(
                 "ana: `{}` exited {code}, but {why}, so [{cid}] was not graded. It is still open.",
                 line(&cmdline, MAX_LINE)
@@ -457,7 +460,8 @@ fn cmd_run(cli: &Cli, id: &str, command: &[String]) -> Result<ExitCode, String> 
     let idx = ledger.index_of(&cid)?;
     {
         let c = &ledger.claims[idx];
-        if c.is_resolved() || c.is_void() || !c.check_matches(command) {
+        let same = c.check_matches(command) && c.is_to_fail() == to_fail;
+        if c.is_resolved() || c.is_void() || !same {
             eprintln!(
                 "ana: [{cid}] changed while the command ran, so it was not graded. Nothing was written."
             );
@@ -465,7 +469,8 @@ fn cmd_run(cli: &Cli, id: &str, command: &[String]) -> Result<ExitCode, String> 
         }
     }
     let prob = ledger.claims[idx].first_prob().unwrap_or(0.5);
-    let failed = ran.facts.failed_tests().filter(|_| !happened);
+    let run_failed = happened == to_fail;
+    let failed = ran.facts.failed_tests().filter(|_| run_failed);
     ledger.claims[idx].failed_tests = failed.clone();
     ledger.claims[idx].resolution = Some(Resolution {
         at: Utc::now(),
@@ -485,12 +490,18 @@ fn cmd_run(cli: &Cli, id: &str, command: &[String]) -> Result<ExitCode, String> 
         out_json(json!({
             "id": cid, "outcome": happened, "exit_code": code,
             "resolved_by": "auto", "brier": brier, "score_basis": "first",
-            "failed_tests": failed,
+            "to_fail": to_fail, "failed_tests": failed,
         }));
     } else {
-        let truth = if happened { "TRUE" } else { "FALSE" };
+        // `seen` reads these words, and takes from them how the run went, not the claim.
+        let truth = match (to_fail, happened) {
+            (false, true) => "TRUE.",
+            (false, false) => "FALSE.",
+            (true, true) => "TRUE: it was to fail, and it did.",
+            (true, false) => "FALSE: it was to fail, and it passed.",
+        };
         println!(
-            "[{cid}] resolved {truth}.  you said {}  →  Brier {:.3} on this one",
+            "[{cid}] resolved {truth}  you said {}  →  Brier {:.3} on this one",
             pct(prob),
             brier
         );
@@ -995,6 +1006,7 @@ fn cmd_import(
             }),
             void: None,
             check: None,
+            check_fails: None,
             failed_tests: None,
             extra: Default::default(),
             amendments: Vec::new(),
@@ -1238,6 +1250,7 @@ fn run(cli: Cli) -> Result<(), String> {
             second_prob,
             reference_class,
             check,
+            fails,
         } => {
             let statement = statement.trim().to_string();
             let check = check.as_deref().map(anamnesis::check::pin).transpose()?;
@@ -1316,6 +1329,10 @@ fn run(cli: Cli) -> Result<(), String> {
                 }
                 salt = salt.wrapping_add(1);
             };
+            let mut tags = normalize_tags(tags);
+            if *fails {
+                tags = anamnesis::check::tags_to_fail(&tags);
+            }
 
             let disp_prob = forecast.prob;
             let disp_iv = forecast.interval;
@@ -1324,14 +1341,15 @@ fn run(cli: Cli) -> Result<(), String> {
                 statement: statement.clone(),
                 created_at: now,
                 resolve_by,
-                horizon_days: Some(anamnesis::evidence::horizon_for(&normalize_tags(tags))),
-                tags: normalize_tags(tags),
+                horizon_days: Some(anamnesis::evidence::horizon_for(&tags)),
+                tags,
                 kind,
                 stake,
                 forecasts: vec![forecast],
                 resolution: None,
                 void: None,
-                check: check.clone(),
+                check: check.clone().filter(|_| !fails),
+                check_fails: check.clone().filter(|_| *fails),
                 failed_tests: None,
                 extra: anamnesis::pin::origin_here(),
                 amendments: Vec::new(),
@@ -1339,7 +1357,10 @@ fn run(cli: Cli) -> Result<(), String> {
             store::save(&path, &ledger).map_err(|e| format!("saving: {e}"))?;
 
             if let (Some(check), false) = (&check, cli.json) {
-                println!("  pinned to `{check}`: settle it with `ana run {id} -- {check}`");
+                let to_fail = if *fails { ", which is to fail" } else { "" };
+                println!(
+                    "  pinned to `{check}`{to_fail}: settle it with `ana run {id} -- {check}`"
+                );
             }
             if cli.json {
                 out_json(
@@ -1365,6 +1386,13 @@ fn run(cli: Cli) -> Result<(), String> {
                         )
                     }
                 }
+            }
+            let odd = check.and_then(|c| anamnesis::check::at_odds(&statement, &c, *fails));
+            if let Some(odd) = odd {
+                let how = if *fails { "without" } else { "with" };
+                eprintln!(
+                    "note: {odd}. To change it: ana void {id} --reason \"the wrong way round\", and log it again {how} --fails."
+                );
             }
         }
 
@@ -1448,7 +1476,7 @@ fn run(cli: Cli) -> Result<(), String> {
             if ledger.claims[idx].is_resolved() {
                 return Err(format!("[{}] is already resolved", ledger.claims[idx].id));
             }
-            if let Some(check) = &ledger.claims[idx].check {
+            if let Some(check) = ledger.claims[idx].pinned() {
                 return Err(anamnesis::check::pinned_message(
                     &ledger.claims[idx].id,
                     check,
@@ -1769,10 +1797,15 @@ fn run(cli: Cli) -> Result<(), String> {
             if !c.tags.is_empty() {
                 println!("  tags: {}", printable(&c.tags.join(", ")));
             }
-            if let Some(check) = &c.check {
+            if let Some(check) = c.pinned() {
                 let shown = line(check, MAX_LINE);
+                let to_fail = if c.is_to_fail() {
+                    ", which is to fail"
+                } else {
+                    ""
+                };
                 println!(
-                    "  check: `{shown}` — settle it with: ana run {} -- {shown}",
+                    "  check: `{shown}`{to_fail} — settle it with: ana run {} -- {shown}",
                     c.id
                 );
             }

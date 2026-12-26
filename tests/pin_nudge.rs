@@ -219,25 +219,29 @@ fn a_piped_or_chained_test_run_is_recognised_and_the_plain_command_suggested() {
 fn a_prediction_already_logged_but_not_run_through_ana_run_is_pointed_at_ana_run() {
     let s = setup("unrun");
     let now = chrono_now();
-    fs::write(
-        &s.ledger,
-        serde_json::json!({"claims": [{
+    // Whether it is pinned to pass or to fail.
+    for (n, field) in ["check", "check_fails"].into_iter().enumerate() {
+        let mut claim = serde_json::json!({
             "id": "pin001", "statement": "the suite passes", "created_at": now, "resolve_by": "2099-01-01",
             "tags": ["who:claude", "kind:tests-pass", "project:project"], "kind": "binary",
-            "check": "cargo test",
             "forecasts": [{"at": now, "prob": 0.8}]
-        }]})
-        .to_string(),
-    )
-    .unwrap();
-    let out = hook(&s, "pre-tool", &payload("u", "cargo test"), true);
-    let reason = denied(&out).expect("it logged the claim but is about to run the bare command");
-    assert!(reason.contains("ana run pin001 -- cargo test"), "{reason}");
-    assert!(
-        !reason.contains("ana add"),
-        "it already logged one: {reason}"
-    );
-    assert_eq!(log(&s)[0]["action"], "denied_unrun_pin");
+        });
+        claim[field] = "cargo test".into();
+        fs::write(
+            &s.ledger,
+            serde_json::json!({ "claims": [claim] }).to_string(),
+        )
+        .unwrap();
+        let out = hook(&s, "pre-tool", &payload(field, "cargo test"), true);
+        let reason =
+            denied(&out).expect("it logged the claim but is about to run the bare command");
+        assert!(reason.contains("ana run pin001 -- cargo test"), "{reason}");
+        assert!(
+            !reason.contains("ana add"),
+            "it already logged one: {reason}"
+        );
+        assert_eq!(log(&s)[n]["action"], "denied_unrun_pin");
+    }
 
     // A pin from hours ago is not this run's pin.
     fs::write(

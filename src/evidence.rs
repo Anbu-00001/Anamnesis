@@ -151,7 +151,7 @@ pub fn horizon_for(tags: &[String]) -> i64 {
     tags.iter()
         .find_map(|t| t.strip_prefix("kind:"))
         .map(|kind| match kind {
-            "tests-pass" | "bug-hypothesis" | "measurement" => 1,
+            "tests-pass" | "tests-fail" | "bug-hypothesis" | "measurement" => 1,
             "estimate" | "approach" | "compat" | "refactor" => 3,
             _ => horizon_days(),
         })
@@ -521,6 +521,7 @@ mod tests {
             }),
             void: None,
             check: None,
+            check_fails: None,
             failed_tests: None,
             extra: Default::default(),
             amendments: Vec::new(),

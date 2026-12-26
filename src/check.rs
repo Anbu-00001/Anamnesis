@@ -266,6 +266,57 @@ pub fn pin(raw: &str) -> Result<String, String> {
     Ok(t.to_string())
 }
 
+/// The tags of a claim that its command will fail. `kind:tests-pass` says the opposite, and an older
+/// hook, which does not know the pin, would settle such a claim by the next bare run that passes.
+pub fn tags_to_fail(tags: &[String]) -> Vec<String> {
+    let turned = |t: &String| match t.as_str() {
+        "kind:tests-pass" => "kind:tests-fail".to_string(),
+        _ => t.clone(),
+    };
+    tags.iter().map(turned).collect()
+}
+
+/// What is odd about a claim whose sentence and pin say opposite things, if they do: "without the fix
+/// the new test fails", pinned to `cargo test`, came true when that test passed.
+///
+/// A sentence is taken at its word only where it is plain: `fails` or `passes`, not both, nothing
+/// that turns them round, and not what stands in brackets, as in "(expected to fail)". Where it says
+/// that something fails, the command has to be a test run, since a script may turn the result round
+/// itself.
+pub fn at_odds(statement: &str, check: &str, to_fail: bool) -> Option<&'static str> {
+    const TURNS: [&str; 12] = [
+        "no", "not", "nothing", "none", "never", "zero", "0", "only", "doesn't", "don't", "won't",
+        "didn't",
+    ];
+    let (mut bare, mut depth) = (String::new(), 0u32);
+    for c in statement.to_lowercase().chars() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            c if depth == 0 => bare.push(c),
+            _ => {}
+        }
+    }
+    let words: Vec<&str> = bare
+        .split(|c: char| !c.is_alphanumeric() && !matches!(c, '-' | '\'' | '_'))
+        .collect();
+    let says = |any: &[&str]| words.iter().any(|w| any.contains(w));
+    let passes = says(&["pass", "passes", "passed", "passing", "green"]);
+    if says(&TURNS) || says(&["fail", "fails"]) == passes || passes != to_fail {
+        return None;
+    }
+    let words = split_command(check).unwrap_or_default();
+    let run = effective(&words);
+    let run: Vec<&str> = run.iter().map(String::as_str).collect();
+    if to_fail {
+        Some("your sentence says it passes, but with --fails the claim comes TRUE if the command fails, and the probability is that of a failure")
+    } else if crate::hook::runner_of(&run).is_some() || pin::other_runner(&run).is_some() {
+        Some("your sentence says it fails, but without --fails the claim comes TRUE if the command passes")
+    } else {
+        None
+    }
+}
+
 /// What to tell someone who tried to settle a pinned claim another way.
 ///
 /// The check is stored text, so it is quoted through [`untrusted::line`] like anything
@@ -309,13 +360,13 @@ impl NeverFailed {
 pub fn never_failed(ledger: &Ledger, today: NaiveDate) -> Vec<NeverFailed> {
     let mut checks: BTreeMap<(&str, Vec<String>), (bool, NeverFailed)> = BTreeMap::new();
     for c in &ledger.claims {
-        let Some(check) = &c.check else { continue };
+        let Some(check) = c.pinned() else { continue };
         let project = c.tags.iter().find_map(|t| t.strip_prefix("project:"));
         let project = project.unwrap_or_default();
-        let words = split_command(check).unwrap_or_else(|_| vec![check.clone()]);
+        let words = split_command(check).unwrap_or_else(|_| vec![check.to_string()]);
         let (failed, seen) = checks.entry((project, words)).or_insert_with(|| {
             let none = NeverFailed {
-                check: check.clone(),
+                check: check.to_string(),
                 project: project.to_string(),
                 passes: 0,
                 expected: 0.0,
@@ -326,9 +377,12 @@ pub fn never_failed(ledger: &Ledger, today: NaiveDate) -> Vec<NeverFailed> {
         });
         let by_machine =
             c.resolution.as_ref().and_then(|r| r.resolved_by) == Some(ResolvedBy::Auto);
-        match c.outcome().filter(|_| by_machine) {
-            Some(outcome) if outcome.happened() => {
-                let passes = c.first_prob().unwrap_or(0.5);
+        // A run that was meant to fail, and did, shows best that the check can.
+        let passed = c.outcome().map(|o| o.happened() != c.is_to_fail());
+        match passed.filter(|_| by_machine) {
+            Some(true) => {
+                let prob = c.first_prob().unwrap_or(0.5);
+                let passes = if c.is_to_fail() { 1.0 - prob } else { prob };
                 seen.passes += 1;
                 seen.expected += 1.0 - passes;
                 seen.chance *= passes;
@@ -570,6 +624,66 @@ mod tests {
             seen.facts.cargo_passed, 3,
             "400 KB of noise lost the result"
         );
+    }
+
+    /// Breaking the code on purpose is how one sees that a check can fail, and how one finds that it
+    /// cannot.
+    #[test]
+    fn a_run_that_was_meant_to_fail_tells_whether_the_check_can() {
+        let of = |last: &str| {
+            let at = "2026-05-01T00:00:00Z";
+            let claim = |field: &str, prob: f64, outcome: &str| {
+                let mut c = serde_json::json!({
+                    "id": "c", "statement": "s", "created_at": at,
+                    "forecasts": [{"at": at, "prob": prob}],
+                    "resolution": {"at": at, "outcome": outcome, "resolved_by": "auto"}
+                });
+                c[field] = "npm test".into();
+                c
+            };
+            let mut claims = vec![claim("check", 0.9, "true"); 10];
+            claims.push(claim("check_fails", 0.95, last));
+            let ledger = serde_json::from_value(serde_json::json!({ "claims": claims })).unwrap();
+            never_failed(&ledger, NaiveDate::from_ymd_opt(2026, 5, 3).unwrap())
+        };
+        assert!(of("true").is_empty(), "it failed as it was to");
+        // Ten passes at 90% are nothing odd. One more where a failure was as good as certain is.
+        let seen = of("false");
+        assert_eq!((seen.len(), seen[0].passes, seen[0].ungraded), (1, 11, 0));
+        assert!(
+            (seen[0].expected - 1.95).abs() < 1e-9,
+            "{}",
+            seen[0].expected
+        );
+        assert!((seen[0].chance - 0.9f64.powi(10) * 0.05).abs() < 1e-9);
+        assert!(seen[0].is_odd() == (seen[0].chance < 0.01));
+    }
+
+    #[test]
+    fn a_sentence_that_says_the_opposite_of_its_pin_is_noticed_where_it_is_plain() {
+        let test = "cargo test";
+        for (statement, check, to_fail, odd) in [
+            ("without the fix the new test fails", test, false, true),
+            ("without the fix the new test fails", test, true, false),
+            ("The 2 new tests FAIL on main", "nice npm test", false, true),
+            ("the suite passes", test, true, true),
+            ("the suite passes", test, false, false),
+            // Said beside it, or of something else.
+            ("the suite passes (expected to fail)", test, false, false),
+            ("it links on main (so this should fail)", test, false, false),
+            ("passes with the fix, fails without", test, false, false),
+            ("nothing fails", test, false, false),
+            ("only the docs test fails", test, false, false),
+            ("the fail-fast switch works", test, false, false),
+            ("all is well", test, false, false),
+            ("all is well", test, true, false),
+            // A script may turn the result round itself.
+            ("the new test fails on main", "./mutate.sh", false, false),
+            ("the new test fails", "sh -c '! cargo test'", false, false),
+        ] {
+            let said = at_odds(statement, check, to_fail);
+            assert_eq!(said.is_some(), odd, "{statement}: {said:?}");
+        }
     }
 
     #[test]

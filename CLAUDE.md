@@ -148,6 +148,10 @@ not the same as knowing how sure to be (calibration).** The report shows both.
   tail -3`, `cargo test; npm test`). What npm, make or a loop lets off shows only in the output, so
   `hook::lets_off` leaves those open at grading. The rules for a known test run (nothing tested,
   stopped, a failure let off) do not reach a program that is not one: its status is its author's.
+  With `--fails` the claim is that the command fails. `hook::answer` settles it, and TRUE takes a
+  test that was seen to fail (`seen::Ended`), since code that does not build tests nothing. It is
+  stored as `check_fails`, so that an older engine refuses the claim instead of grading it
+  backwards. Read a pin through `Claim::pinned`.
 - [src/demo.rs](src/demo.rs) — the fictional demo ledger, shared by `ana demo` and
   `examples/seed.rs` so they cannot drift.
 - [src/model.rs](src/model.rs) — domain types + serde. `Claim` is a palimpsest
