@@ -626,6 +626,12 @@ pub struct RunFacts {
     pub printed: bool,
     /// npm's own words for something it could not do, such as a missing `test` script.
     pub npm_error: bool,
+    /// node or Python could not read a program, or found no such name in what it imports.
+    unread: bool,
+    /// The line before this one was a `SyntaxError: `, and the next one tells whose.
+    syntax_error: bool,
+    /// A compiler's error in the code ([`does_not_build`]).
+    unbuilt: bool,
     /// The lines the runner ended with, read as the outcome log reads them.
     pub(crate) closing: Reader,
     /// What failed, by name.
@@ -662,6 +668,22 @@ const ENV_ERRORS: [&str; 13] = [
     "unable to find executable: ",       // ctest
     "start directory is not importable", // unittest
 ];
+
+/// Whether `l` is a compiler's error, which names the place in the code before it says what is wrong:
+/// `sums.c:3:37: error: …`, `Sums.java:3: error: …`, `src/cart.ts(3,5): error TS2304: …`.
+fn does_not_build(l: &str) -> bool {
+    let behind_a_place = |error: &str| {
+        l.split_once(error).is_some_and(|(place, _)| {
+            place.ends_with(|c: char| c.is_ascii_digit())
+                && place.contains(':')
+                && !place.contains(char::is_whitespace)
+        })
+    };
+    behind_a_place(": error: ")
+        || behind_a_place(": fatal error: ")
+        || l.split_once("error TS")
+            .is_some_and(|(_, code)| code.starts_with(|c: char| c.is_ascii_digit()))
+}
 
 impl RunFacts {
     /// The facts in a whole block of output.
@@ -724,6 +746,18 @@ impl RunFacts {
             self.fail_marker = true;
         }
         self.npm_error |= l.starts_with("npm error ") || l.starts_with("npm ERR! ");
+        // `JSON.parse` and `new RegExp` throw a SyntaxError too, in a program that runs. node then
+        // names them in the next line, and its own loader where it could not read the program.
+        let elsewhere = l.starts_with("at ")
+            && !["(node:internal/", "(internal/"]
+                .iter()
+                .any(|w| l.contains(w));
+        self.unread |= std::mem::take(&mut self.syntax_error) && !elsewhere;
+        self.syntax_error = l.starts_with("SyntaxError: ");
+        self.unread |= ["IndentationError: ", "TabError: ", "ImportError: "]
+            .iter()
+            .any(|e| l.starts_with(e));
+        self.unbuilt |= does_not_build(l);
         if ENV_ERRORS.iter().any(|e| lower.contains(e)) {
             self.env_error = true;
         }
@@ -752,6 +786,8 @@ impl RunFacts {
         self.saw_pass |= other.saw_pass;
         self.printed |= other.printed;
         self.npm_error |= other.npm_error;
+        self.unread |= other.unread || other.syntax_error;
+        self.unbuilt |= other.unbuilt;
         self.closing.merge(&other.closing);
         self.named.merge(&other.named);
     }
@@ -1198,7 +1234,9 @@ pub fn judge_run(argv: &[String], code: i64, facts: &RunFacts) -> RunJudgement {
     } else if code == 0 {
         RunJudgement::Passed
     } else if facts.env_error && (!facts.fail_marker || facts.closing.ended().broke) {
-        RunJudgement::NotGraded("the command never started")
+        RunJudgement::NotGraded(
+            "its output names something that is missing, and no test that failed",
+        )
     } else {
         RunJudgement::Failed
     }
@@ -1229,15 +1267,17 @@ pub fn answer(
 
 /// Whether a test failed in a run that ended badly, as its runner says. What runs a script of the
 /// project's own (`npm test`, `make test`) may print anything, and is taken at its exit status
-/// where no runner that is known here has spoken.
+/// where no runner or compiler that is known here has spoken. So is a command that runs no tests,
+/// unless it is a script that could not be read.
 fn failed_a_test(argv: &[String], facts: &RunFacts) -> bool {
     let words = crate::check::effective(argv);
     let toks: Vec<&str> = words.iter().map(String::as_str).collect();
     let runner = runner_of(&toks);
     let known = matches!(runner, Some(Runner::Cargo | Runner::Other)) && !lets_off(&toks);
     let ended = facts.closing.ended();
-    let spoke = ended.failed || ended.broke || facts.compile_error;
-    !crate::check::runs_tests(argv) || ended.test_failed || !known && !spoke
+    let unread = facts.unread || facts.syntax_error;
+    let unbuilt = facts.compile_error || facts.unbuilt || ended.failed || ended.broke;
+    ended.test_failed || !unread && (!crate::check::runs_tests(argv) || !known && !unbuilt)
 }
 
 /// What a post-tool event says about the claim it might settle.

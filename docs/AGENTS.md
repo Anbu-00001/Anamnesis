@@ -150,7 +150,7 @@ What is graded, and what is deliberately not:
   closing line that counts a failed test (`1 failed`, `FAILED (failures=1)`, `# fail 2`) is
   enough. Without one, cargo needs exit 101 and output that says the code did not compile (it
   exits 101 for a missing manifest too), and every other runner exit 1, its own words for a
-  failure (`--- FAIL`, `FAIL src/a.test.js`) and none of the words for a run that never started
+  failure (`--- FAIL`, `FAIL src/a.test.js`) and none of the words for something that is missing
   (`command not found`, `No module named`, `no test specified`). A run that something outside
   ended, by Ctrl-C, a time limit or for want of memory, has failed no test by that, and neither
   has one that was asked for a test or given an argument that does not exist.
@@ -223,8 +223,10 @@ that program.
 
 Where the run should fail, because a new test has to catch the bug you just put back, add
 `--fails`. The claim then comes TRUE only if a test is seen to fail. A file that does not build or
-load tests nothing, so it leaves the claim open. A command that runs no tests, or a script with
-words of its own, fails by its exit status. The command is stored as `check_fails`: a version before
+load tests nothing, so it leaves the claim open. That is read from the words of the runners named
+below, of node and Python (`SyntaxError: `, `ImportError: `) and of a compiler (`sums.c:3:37: error: `,
+`error TS2304: `). A command that runs no tests, or a script with words of its own, is taken at its
+exit status. The command is stored as `check_fails`: a version before
 0.7.0 finds no check there and refuses, where it would have graded the claim backwards. If your
 sentence says the opposite of its pin, `ana add` tells you so.
 

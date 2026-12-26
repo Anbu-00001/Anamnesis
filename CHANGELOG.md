@@ -30,8 +30,9 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **`--fails`, for a run that should fail.** "Without the fix the new test fails" could only be
   pinned upside down, as a claim that the tests pass, and was then graded backwards or thrown away.
   With `ana add "..." --prob 0.95 --fails --check "npm test"` it comes TRUE if a test is seen to
-  fail. A file that does not build or load leaves it open, since it tested nothing. An older `ana`
-  refuses such a claim, which it would have graded backwards. `ana add` says so when a sentence and
+  fail. A file that does not build or load leaves it open, since it tested nothing: that is read from
+  the words of the runners, of node and Python, and of a compiler. An older `ana` refuses such a
+  claim, which it would have graded backwards. `ana add` says so when a sentence and
   its pin say opposite things. MCP's `predict` takes `fails`.
 
 ### Fixed
@@ -43,7 +44,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   (now `v: 3`) also carry `seen`, which is `pass`, `fail` or `unknown` by the line the runner
   prints when it is done, and `seen_by`, what that rests on. It is read the same way for a bare
   run, a piped one and one through `ana run`, and it never settles a claim. The formats are
-  checked against 370 captured runs of cargo, pytest, unittest, node, npm, vitest, jest, mocha,
+  checked against 381 captured runs of cargo, pytest, unittest, node, npm, vitest, jest, mocha,
   go, make, ctest, dart, flutter and gradle (`src/seen.rs`, `tests/runner_output.rs`).
   Against 120 recorded runs set aside for the check, none of its 88 answers was wrong. The rest
   it calls `unknown`, and in piped bare runs those are mostly failures looked at in detail, so a

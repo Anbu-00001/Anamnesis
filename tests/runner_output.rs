@@ -755,7 +755,7 @@ fn every_captured_run_is_graded_as_it_ended() {
 
 /// Runs that failed without a failed test, each read by hand. "Without the fix the new test fails"
 /// is not borne out by them.
-const FAILED_WITHOUT_A_TEST: [&str; 29] = [
+const FAILED_WITHOUT_A_TEST: [&str; 38] = [
     // The code does not build.
     "cargo-lib-compile-error",
     "cargo-test-compile-error",
@@ -780,6 +780,16 @@ const FAILED_WITHOUT_A_TEST: [&str; 29] = [
     "unittest-syntax-error",
     "vitest-one-file-does-not-load",
     "vitest-syntax-error",
+    // The same behind a runner that names no such file, behind make and npm, and in a script.
+    "unittest-named-module-does-not-parse",
+    "make-c-does-not-compile",
+    "make-java-does-not-compile",
+    "npm-own-check-does-not-parse",
+    "node-script-does-not-parse",
+    "node-script-imports-what-is-not-there",
+    "python-script-does-not-parse",
+    "python-script-bad-indent",
+    "python-script-imports-what-is-not-there",
     // An error that belongs to no test, a file that ran out of time, a process that died.
     "cargo-abort",
     "jest-worker-killed",
@@ -821,6 +831,12 @@ fn a_claim_that_a_run_fails_needs_a_test_that_failed() {
         answer(true, &split_command(cmd).unwrap(), code, &RunFacts::of(out)).ok()
     };
     let unbuilt = "error: could not compile `toy` (lib) due to 1 previous error";
+    // As `formatDiagnostic` in TypeScript's src/compiler/program.ts writes it, and with colours on.
+    let tsc = "src/cart.ts(3,5): error TS2304: Cannot find name 'total'.";
+    let tsc_pretty = "src/cart.ts:3:5 - error TS2304: Cannot find name 'total'.";
+    let cc = "sums.c:3:37: error: expected ';' before '}' token";
+    let thrown = "SyntaxError: Invalid regular expression: /(/: Unterminated group\n    at new RegExp (<anonymous>)";
+    let old_node = "SyntaxError: Unexpected token '{'\n    at wrapSafe (internal/modules/cjs/loader.js:1053:16)";
     let dart = "00:00 +1 -1: loading test/broken_test.dart [E]\n00:00 +1 -1: Some tests failed.";
     for (cmd, code, out, want) in [
         ("cargo build", 101, unbuilt, Some(true)),
@@ -828,6 +844,39 @@ fn a_claim_that_a_run_fails_needs_a_test_that_failed() {
         ("make test", 2, unbuilt, None),
         ("make test", 2, "3 is not 4", Some(true)),
         ("sh -c 'make lint && cargo test'", 101, unbuilt, None),
+        ("npm test", 2, tsc, None),
+        ("npm test", 1, tsc_pretty, None),
+        (
+            "make test",
+            2,
+            "main.cpp:1:10: fatal error: 'sums.h' file not found",
+            None,
+        ),
+        // Of a program that builds or reads code, that is the failure.
+        ("tsc --noEmit", 2, tsc, Some(true)),
+        ("cc -o sums sums.c", 1, cc, Some(true)),
+        // A place in the middle of a line is a check's own report, and so is a number that is none.
+        (
+            "make test",
+            2,
+            "FAILED at sums.c:12: error: 3 is not 4",
+            Some(true),
+        ),
+        (
+            "make test",
+            2,
+            "wrong at sums.c:12: error: 3 is not 4",
+            Some(true),
+        ),
+        ("make test", 2, "note: error: 3 is not 4", Some(true)),
+        ("make test", 2, "sum 3: error: 3 is not 4", Some(true)),
+        ("make test", 2, "sum3: error: 3 is not 4", Some(true)),
+        // Python ends with the words, and all of it may come over one pipe.
+        ("python3 check.py", 1, "SyntaxError: invalid syntax", None),
+        // What a program throws while it runs is a failure of the program.
+        ("node check.js", 1, thrown, Some(true)),
+        ("node check.js", 1, old_node, None),
+        ("npm test", 1, thrown, Some(true)),
         ("node check.js", 1, "3 is not 4", Some(true)),
         ("node check.js", 0, "", Some(false)),
         ("node check.js", 127, "", None),
