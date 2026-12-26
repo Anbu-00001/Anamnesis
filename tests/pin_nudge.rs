@@ -400,10 +400,8 @@ fn stale_session_files_are_pruned_and_nothing_else_is() {
         }
         p
     };
-    let stale: Vec<_> = ["a.count", "a.stop", "a.pindenied"]
-        .iter()
-        .map(|n| make(n, true))
-        .collect();
+    let stale = ["a.count", "a.stop", "a.pindenied", "a.never", "a.due"];
+    let stale: Vec<_> = stale.iter().map(|n| make(n, true)).collect();
     let fresh = make("b.count", false);
     let foreign = make("notes.txt", true);
     hook(

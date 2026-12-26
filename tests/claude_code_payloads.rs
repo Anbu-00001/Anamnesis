@@ -1275,6 +1275,112 @@ fn the_stop_hook_never_asks_the_conversation_to_continue() {
     let _ = fs::remove_dir_all(&s.dir);
 }
 
+/// The oldest five due claims were named at every start of a session. One that nobody could answer
+/// any more kept its place there, and hid those behind it for good.
+#[test]
+fn every_due_claim_of_a_project_gets_its_turn() {
+    let s = setup("turns");
+    let claim = |id: &str, project: &str, by: &str, more: serde_json::Value| {
+        let mut c = serde_json::json!({
+            "id": id, "statement": format!("the answer to {id}"), "kind": "binary",
+            "created_at": "2026-01-01T00:00:00Z", "resolve_by": by,
+            "tags": ["who:claude", project],
+            "forecasts": [{"at": "2026-01-01T00:00:00Z", "prob": 0.7}]
+        });
+        c.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        c
+    };
+    let at = "2026-01-03T00:00:00Z";
+    let due: Vec<String> = (0..12).map(|i| format!("d{i:02}")).collect();
+    let mut claims = vec![
+        claim(
+            "later",
+            "project:project",
+            "2099-01-01",
+            serde_json::json!({}),
+        ),
+        claim(
+            "other",
+            "project:other",
+            "2026-01-02",
+            serde_json::json!({}),
+        ),
+        claim(
+            "voided",
+            "project:project",
+            "2026-01-02",
+            serde_json::json!({"void": {"at": at, "reason": "moot"}}),
+        ),
+        claim(
+            "known",
+            "project:project",
+            "2026-01-02",
+            serde_json::json!({"resolution": {"at": at, "outcome": "true"}}),
+        ),
+    ];
+    claims.extend(
+        due.iter()
+            .map(|id| claim(id, "project:project", "2026-01-02", serde_json::json!({}))),
+    );
+    let write = |claims: &[serde_json::Value]| {
+        fs::write(
+            &s.ledger,
+            serde_json::json!({ "claims": claims }).to_string(),
+        )
+        .unwrap();
+    };
+    write(&claims);
+    let start = fixture("pass_cargo_test");
+    // The ids that one start of a session names, in their order.
+    let named = |out: &str| -> Vec<String> {
+        let ids = out.split('[').skip(1).filter_map(|r| r.split(']').next());
+        ids.filter(|id| id.starts_with('d') && id.len() == 3)
+            .map(String::from)
+            .collect()
+    };
+
+    let mut seen = Vec::new();
+    while seen.len() < due.len() {
+        let out = hook(&s, "session-start", &start);
+        assert!(out.contains("12 due here"), "{out}");
+        for other in ["later", "other", "voided", "known"] {
+            assert!(!out.contains(&format!("[{other}]")), "{out}");
+        }
+        let now = named(&out);
+        assert!(!now.is_empty() && now.len() <= 5, "{out}");
+        assert!(out.contains(&format!("the answer to {}", now[0])), "{out}");
+        seen.extend(now);
+    }
+    // Each in its turn, and after the last the first again.
+    let cycle: Vec<&String> = due.iter().cycle().take(seen.len()).collect();
+    assert_eq!(seen.iter().collect::<Vec<_>>(), cycle);
+
+    // Settling the one that was shown last neither skips its neighbour nor starts the round again.
+    let last = seen.last().unwrap().clone();
+    let place = due.iter().position(|id| *id == last).unwrap();
+    for c in &mut claims {
+        if c["id"] == last.as_str() {
+            c["resolution"] = serde_json::json!({"at": at, "outcome": "false"});
+        }
+    }
+    write(&claims);
+    let out = hook(&s, "session-start", &start);
+    assert!(out.contains("11 due here"), "{out}");
+    assert_eq!(named(&out)[0], due[(place + 1) % due.len()], "{out}");
+
+    // In an OFF week nothing is shown, and no turn is spent.
+    let next = named(&out).last().unwrap().clone();
+    enrol_off_this_week(&s);
+    assert_eq!(hook(&s, "session-start", &start), "");
+    fs::remove_file(s.dir.join("trial.json")).unwrap();
+    let place = due.iter().position(|id| *id == next).unwrap();
+    let out = hook(&s, "session-start", &start);
+    assert_eq!(named(&out)[0], due[(place + 1) % due.len()], "{out}");
+    let _ = fs::remove_dir_all(&s.dir);
+}
+
 /// Claims pinned to `check` in the fixtures' project, each with its probability and how its run was
 /// graded: `true`, `false`, or `""` for one that was voided without a grade.
 fn pinned_runs(s: &Setup, check: &str, runs: &[(f64, &str)]) {

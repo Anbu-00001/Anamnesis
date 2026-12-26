@@ -94,7 +94,8 @@ not the same as knowing how sure to be (calibration).** The report shows both.
   0.3.0 for a whole release cycle, silently. They never start one that lies inside the
   project, which a repository could have brought along. The standing line counts `who:claude`
   (CLI protocol) and `who:claude-code` (what Claude Code calls itself over MCP) as one
-  agent; the ledger keeps the true client on every claim.
+  agent; the ledger keeps the true client on every claim. The due claims of the project take
+  turns there (`due_in_turn`): naming the oldest five every time hid the rest for good.
 - [src/pin.rs](src/pin.rs) — `ana hook pre-tool`: refuses the first bare test run of a
   session once, and writes `protocol.jsonl`. What counts as a run is decided here
   (`test_run_in`, `ana_run_in`), deliberately wider than the grader's `hook::test_run`: a
@@ -274,8 +275,9 @@ not the same as knowing how sure to be (calibration).** The report shows both.
 12. **Ledger text reaches a model only through `untrusted::line`.** A statement, tag
    or id is whatever its author wrote, and the hooks and the MCP server hand it to
    an agent. It goes out as one bounded line, with markup and the `⟢` header mark
-   neutralised, labelled as stored data (`untrusted::FRAME`). Do not interpolate
-   `c.statement` or `c.tags` into hook or MCP output directly.
+   neutralised, labelled as stored data (`untrusted::FRAME`, or its last words on the hooks'
+   one line of due claims). Do not interpolate `c.statement` or `c.tags` into hook or MCP
+   output directly.
 13. **A Stop hook never returns context.** Claude Code reads `additionalContext` from a Stop
    hook as "the conversation continues so Claude can act on it", so returning it while
    anything is overdue forced a new model turn after every turn: live, one overdue claim

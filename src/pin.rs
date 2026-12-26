@@ -1282,7 +1282,7 @@ pub fn prune_state() {
         let ours = path
             .extension()
             .and_then(|x| x.to_str())
-            .is_some_and(|x| matches!(x, "count" | "stop" | "pindenied" | "never"));
+            .is_some_and(|x| matches!(x, "count" | "stop" | "pindenied" | "never" | "due"));
         let stale = e
             .metadata()
             .and_then(|m| m.modified())

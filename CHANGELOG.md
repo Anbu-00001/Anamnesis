@@ -194,6 +194,11 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **The dry run of `plugin/install.sh` changed something.** It made `~/.claude/settings.json` where
   there was none, and then said that nothing was changed. `--uninstall` made it too, and ended in an
   error where no hooks were installed. Both now leave everything as it is.
+- **Due claims behind the oldest five were never named.** A session opened with the first five that
+  were due in its project, the same ones every time, so one that nobody could answer any more hid the
+  rest for good. They take turns now, up to five on one line, beginning after the last one named.
+  The line that called the ungraded calls costly and named the oldest of any project is gone from
+  the opening and from the checkpoint.
 - **The report called a claim due today overdue, and never one that gave no date.** The Stop hook
   goes by the day after the due date, and gives a claim without `--by` the 1 to 7 days its kind
   allows. The report, its card and its JSON now count the same way.
