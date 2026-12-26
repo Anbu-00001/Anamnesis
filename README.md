@@ -130,8 +130,8 @@ Inside Claude Code:
 /plugin install anamnesis
 ```
 
-The plugin's hooks give the agent its standing calibration at the start of each session,
-and on a random one prompt in seven. They grade `kind:tests-pass` predictions from a test
+The plugin's hooks tell the agent what is off in its record, if anything is, at the start of each
+session and on a random one prompt in seven. They grade `kind:tests-pass` predictions from a test
 run's real exit status, so that part of the record does not rest on the agent's word.
 Type `?70` as a whole prompt to bet 70% that the agent's next test run after an edit
 passes. The agent never sees the bet, and it is graded the same way. `ana mcp` serves

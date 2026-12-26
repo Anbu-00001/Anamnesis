@@ -2683,8 +2683,8 @@ fn a_ledger_with_an_impossible_probability_is_refused_by_name() {
 
 // ──────────────────────── text that came from somewhere else ────────────────────────
 
-/// The line that opens a session said "nothing shows otherwise" over number ranges that were proven too
-/// narrow, and gave the agent no word of them.
+/// The line that opened a session said "nothing shows otherwise" over number ranges that were proven too
+/// narrow, and gave the agent no word of them. Where nothing is off it says nothing at all now.
 #[test]
 fn a_session_opens_with_number_ranges_that_are_proven_off() {
     let dir = workdir("rangeshook");
@@ -2726,19 +2726,17 @@ fn a_session_opens_with_number_ranges_that_are_proven_off() {
         fs::write(&ledger, serde_json::json!({ "claims": claims }).to_string()).unwrap();
         drive_hook("session-start", r#"{"session_id":"r"}"#, &ledger, &dir, &[])
     };
-    let quiet = "nothing shows otherwise";
-    assert!(session(60, 0).contains(quiet));
+    assert_eq!(session(60, 0), "");
     for calls in [60, 0] {
         let out = session(calls, 60);
-        assert!(!out.contains(quiet), "{out}");
         assert!(
-            out.contains("your number ranges are TOO NARROW: they caught 50% of the values, and were meant to catch 80%"),
+            out.contains("your number ranges are TOO NARROW: they caught 50% of the values and should catch 80%"),
             "{out}"
         );
         assert!(out.contains("times as wide"), "{out}");
     }
     // Two misses of three prove nothing, and an agent is not told so.
-    assert!(session(60, 3).contains(quiet));
+    assert_eq!(session(60, 3), "");
     let _ = fs::remove_dir_all(&dir);
 }
 

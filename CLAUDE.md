@@ -92,10 +92,12 @@ not the same as knowing how sure to be (calibration).** The report shows both.
   `plugin/mcp-server.sh`) run the newest engine available rather than the first on
   `PATH` — an older `ana` earlier on `PATH` once made every hook on a machine run
   0.3.0 for a whole release cycle, silently. They never start one that lies inside the
-  project, which a repository could have brought along. The standing line counts `who:claude`
-  (CLI protocol) and `who:claude-code` (what Claude Code calls itself over MCP) as one
-  agent; the ledger keeps the true client on every claim. The due claims of the project take
-  turns there (`due_in_turn`): naming the oldest five every time hid the rest for good.
+  project, which a repository could have brought along. A session opens with at most
+  `OPENING_MAX` bytes of the tool's own (`opening`): one `finding` about the record, what is due in
+  the project, and the rule. That nothing was found is not said, because it is no news. The finding
+  counts `who:claude` (CLI protocol) and `who:claude-code` (what Claude Code calls itself over MCP) as
+  one agent; the ledger keeps the true client on every claim. The due claims take
+  turns (`due_in_turn`): naming the oldest five every time hid the rest for good.
 - [src/pin.rs](src/pin.rs) — `ana hook pre-tool`: refuses the first bare test run of a
   session once, and writes `protocol.jsonl`. What counts as a run is decided here
   (`test_run_in`, `ana_run_in`), deliberately wider than the grader's `hook::test_run`: a

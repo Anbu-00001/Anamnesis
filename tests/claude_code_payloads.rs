@@ -60,6 +60,10 @@ fn setup(name: &str) -> Setup {
 
 /// Run `ana hook <event>` with `payload` on stdin; return its stdout.
 fn hook(s: &Setup, event: &str, payload: &str) -> String {
+    hook_with(s, event, payload, &[])
+}
+
+fn hook_with(s: &Setup, event: &str, payload: &str, env: &[(&str, &str)]) -> String {
     let mut child = Command::new(ANA)
         .env_remove("CLAUDE_CODE_SESSION_ID")
         .env_remove("AI_AGENT")
@@ -68,6 +72,7 @@ fn hook(s: &Setup, event: &str, payload: &str) -> String {
         .env_remove("ANAMNESIS_PIN_NUDGE")
         .env("HOME", &s.dir)
         .env("USERPROFILE", &s.dir)
+        .envs(env.iter().copied())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1348,7 +1353,7 @@ fn every_due_claim_of_a_project_gets_its_turn() {
     let mut seen = Vec::new();
     while seen.len() < due.len() {
         let out = hook(&s, "session-start", &start);
-        assert!(out.contains("12 due here"), "{out}");
+        assert!(out.contains("12 predictions due here"), "{out}");
         for other in ["later", "other", "voided", "known"] {
             assert!(!out.contains(&format!("[{other}]")), "{out}");
         }
@@ -1371,7 +1376,7 @@ fn every_due_claim_of_a_project_gets_its_turn() {
     }
     write(&claims);
     let out = hook(&s, "session-start", &start);
-    assert!(out.contains("11 due here"), "{out}");
+    assert!(out.contains("11 predictions due here"), "{out}");
     assert_eq!(named(&out)[0], due[(place + 1) % due.len()], "{out}");
 
     // In an OFF week nothing is shown, and no turn is spent.
@@ -1418,7 +1423,7 @@ fn what_is_due_in_a_repository_is_due_in_its_subfolders_and_worktrees() {
     };
     for dir in [repo.join("app/web"), tree, repo.clone()] {
         let out = at("session-start", dir);
-        assert!(out.contains("1 due here"), "{out}");
+        assert!(out.contains("1 prediction due here"), "{out}");
         assert!(out.contains("[due1]"), "{out}");
     }
     assert_eq!(at("session-start", s.dir.join("other/app")), "");
@@ -2413,6 +2418,109 @@ fn an_audited_turn_refuses_a_bare_run_after_an_edit_and_nothing_else() {
         log.contains(r#""action":"audit_refused""#) && log.contains(r#""audit_p":1.0"#),
         "{log}"
     );
+}
+
+/// What the tool says of its own at the start of a session is read before every task, so it is short and
+/// says one thing about the record: that nothing was found is no news. The owner's text comes on top.
+#[test]
+fn a_session_opens_with_500_bytes_at_the_most() {
+    let s = setup("opening");
+    let at = "2026-01-01T00:00:00Z";
+    let claim = |i: usize, prob: f64, came_true: Option<bool>| {
+        let mut c = serde_json::json!({
+            "id": format!("{i:06x}"), "statement": format!("{i} {}", "a long story ".repeat(20)),
+            "created_at": at, "resolve_by": "2026-01-02", "kind": "binary",
+            "tags": ["who:claude", "project:project"], "forecasts": [{"at": at, "prob": prob}]
+        });
+        if let Some(outcome) = came_true {
+            c["resolution"] = serde_json::json!({"at": at, "outcome": outcome.to_string()});
+        }
+        c
+    };
+    let write = |right: usize, due: usize| {
+        // Said at 80% and at 20%.
+        let graded = (0..200).map(|i| {
+            let yes = i % 2 == 0;
+            claim(
+                i,
+                if yes { 0.8 } else { 0.2 },
+                Some((i / 2 % 10 < right) == yes),
+            )
+        });
+        let all: Vec<_> = graded
+            .chain((200..200 + due).map(|i| claim(i, 0.7, None)))
+            .collect();
+        fs::write(&s.ledger, serde_json::json!({ "claims": all }).to_string()).unwrap();
+    };
+    let on = [("ANAMNESIS_PIN_NUDGE", "1")];
+    let told = |event: &str, env: &[(&str, &str)]| -> String {
+        let out = hook_with(&s, event, &fixture("pass_cargo_test"), env);
+        if out.is_empty() {
+            return out;
+        }
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let said = &v["hookSpecificOutput"]["additionalContext"];
+        said.as_str().unwrap().to_string()
+    };
+
+    write(6, 40);
+    let opening = told("session-start", &on);
+    assert!(opening.len() <= 500, "{} bytes:\n{opening}", opening.len());
+    let lines: Vec<&str> = opening.lines().collect();
+    assert!(lines[0].starts_with("⟢ Anamnesis (ana "), "{opening}");
+    assert_eq!(
+        lines[1],
+        "OVERCONFIDENT (200 graded): right 60% of the time while claiming about 80%. Add slack."
+    );
+    assert!(
+        lines[2].starts_with("40 predictions due here, to resolve or void")
+            && lines[2].contains(": [0000c8] \"200 a long"),
+        "{opening}"
+    );
+    assert!(lines[3].starts_with("Standing rule: "), "{opening}");
+    assert_eq!(lines.len(), 6, "{opening}");
+    let every = [("ANAMNESIS_INTROSPECT_EVERY", "1")];
+    let checkpoint = told("user-prompt", &[&on[..], &every].concat());
+    assert!(checkpoint.len() <= 500, "{checkpoint}");
+    assert!(
+        checkpoint.contains(lines[1]) && !checkpoint.contains("Standing rule"),
+        "{checkpoint}"
+    );
+    // The experiment has to know which of the drawn prompts were shown anything.
+    let shown = || {
+        let log = fs::read_to_string(s.dir.join("checkpoints.jsonl")).unwrap();
+        let last: serde_json::Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+        assert_eq!(last["drawn"], true);
+        last["shown"].as_bool().unwrap()
+    };
+    assert!(shown());
+
+    // Where nothing is off there is more room for what is due.
+    write(8, 40);
+    let opening = told("session-start", &[]);
+    assert_eq!(opening.lines().count(), 3, "{opening}");
+    assert_eq!(opening.matches("] \"").count(), 3, "{opening}");
+    // Nothing is off, and nothing is due.
+    write(8, 0);
+    assert_eq!(told("session-start", &[]), "");
+    assert_eq!(told("user-prompt", &every), "");
+    assert!(!shown());
+    let rule = told("session-start", &on);
+    assert_eq!(rule.lines().count(), 4, "{rule}");
+    fs::write(s.dir.join("protocol.md"), "- Log before acting.\n").unwrap();
+    let with = told("session-start", &on);
+    let (own, theirs) = with.split_once("\n⟢ Standing protocol").expect(&with);
+    assert_eq!(own, rule);
+    assert!(theirs.ends_with(":\n- Log before acting."), "{with}");
+    let alone = told("session-start", &[]);
+    let (own, _) = alone.split_once("\n⟢ Standing protocol").expect(&alone);
+    assert_eq!(own, rule.lines().next().unwrap());
+    assert_eq!(
+        told("user-prompt", &every),
+        "",
+        "a checkpoint is without it"
+    );
+    let _ = fs::remove_dir_all(&s.dir);
 }
 
 /// The owner's `protocol.md` beside the agent ledger is given at session start, and, like

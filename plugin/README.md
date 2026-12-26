@@ -10,16 +10,17 @@ start so you actually plan differently.
 
 ## What it does
 
-- **`SessionStart` hook** — injects your standing calibration (and the predictions *due* in
-  this repo, up to five at a time and in turn) as a system reminder, before the first prompt.
-  This is the auto-engagement: your calibration follows you into every folder.
+- **`SessionStart` hook** — says, before the first prompt and in at most 500 bytes, the one thing
+  that is most off in your record, if anything is, and which predictions are *due* in this repo,
+  a few at a time and in turn. Where there is nothing to say it says nothing: that nothing was
+  found is no proof of anything, and `/calibration` shows it to whoever asks. Your record
+  follows you into every folder.
 - **`UserPromptSubmit` hook** — a *self-introspection checkpoint* on about one user
   prompt in **7**, drawn at random and logged so its effect can be measured (override
-  with `ANAMNESIS_INTROSPECT_EVERY`). It repeats in mid-session what `SessionStart` said:
-  the standing line, a kind of call that is proven off, the calls due in this repo, and
-  the rule to log before acting. The one reading of that experiment found no effect
-  ([MEASUREMENT.md](../docs/MEASUREMENT.md), addendum 3). Fail-open, and silent on the
-  other prompts.
+  with `ANAMNESIS_INTROSPECT_EVERY`). It repeats in mid-session what `SessionStart` said,
+  with the next of the calls due in this repo and the rule to log before acting. The one
+  reading of that experiment found no effect ([MEASUREMENT.md](../docs/MEASUREMENT.md),
+  addendum 3). Fail-open, and silent on the other prompts.
 - **`/predict`** — log a prediction (probability or credible interval) with a
   `kind:` so you learn *per type of call* (estimates vs bug-hypotheses vs …).
 - **`/resolve`** — score it the moment reality answers.

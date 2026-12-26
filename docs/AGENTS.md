@@ -19,10 +19,11 @@ an agent ship in this repo:
   action anyway. `decide` closes that loop — it discounts your stated confidence by
   your own track record, then returns **proceed / verify / abstain** against a
   stake-aware threshold, so high-stakes calls demand near-certainty before you commit.
-- **A Claude Code plugin** ([plugin/](../plugin/)) whose `SessionStart` hook injects
-  your standing over/under-confidence into *every* project before you plan — e.g.
-  *"OVERCONFIDENT +20pts; worst on kind:bug-hypothesis — add slack."* A companion
-  `UserPromptSubmit` hook then repeats that line as a **self-introspection
+- **A Claude Code plugin** ([plugin/](../plugin/)) whose `SessionStart` hook says in
+  *every* project, before you plan, the one thing that is most off in your record, if anything is,
+  such as *"On kind:bug-hypothesis you are OVERCONFIDENT (40 graded). Add slack there."* It
+  names what is due in the project too, all in at most 500 bytes. A companion
+  `UserPromptSubmit` hook then repeats that as a **self-introspection
   checkpoint on about one prompt in 7**, with the rule to log before acting, because
   the session-start banner is easy to forget twenty edits in.
   Which prompts get it is drawn at random (a hash of the session and the prompt
@@ -65,7 +66,7 @@ flowchart LR
     accDescr: Four lifecycle hooks and nine MCP tools all invoke the same ana binary. It reads and writes one local append-only JSON ledger and returns the current calibration verdict into the session context. No network is involved.
 
     subgraph S["Claude Code session"]
-        H1["SessionStart hook<br/>injects standing calibration"]
+        H1["SessionStart hook<br/>says what is most off in the record,<br/>and what is due here"]
         H2["UserPromptSubmit hook<br/>re-injects on ~1 prompt in 7, at random"]
         T["MCP tools<br/>predict · update · resolve<br/>decide · recalibrate · calibration<br/>void · amend · list"]
         H3["PostToolUse and PostToolUseFailure hooks on Bash<br/>auto-resolve tests-pass claims<br/>from the exit status of a plain test run"]
@@ -301,8 +302,8 @@ It defaults to `who:unknown` rather than guessing.
 
 Claude Code introduces itself as `claude-code`, so predictions logged through the
 plugin's MCP server carry `who:claude-code`, while ones you log from the CLI under
-the protocol carry `who:claude`. The ledger keeps whichever is true. The standing
-line the hooks print counts both as one agent and counts no one else's. `ana report
+the protocol carry `who:claude`. The ledger keeps whichever is true. What the
+hooks say about the record counts both as one agent and counts no one else's. `ana report
 --tag who:claude-code` shows the MCP-logged ones on their own.
 
 ## Supported MCP revisions

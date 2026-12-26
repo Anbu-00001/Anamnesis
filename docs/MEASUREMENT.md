@@ -467,6 +467,23 @@ status: a program can print any line it likes. `| head -5` can cut off a failure
 five test binaries that passed, and a filter that shows only failures shows a failure and never a
 pass.
 
+**Dated note, 2026-12-26, before any trial data: what an ON week says.** The arm is the tool as it
+is when the trial begins, and its words have changed since this addendum was written.
+
+- **A session opens with at most 500 bytes of the tool's own.** They hold one thing that is off in the
+  record or none, what is due in the project, in turn, and the rule on one line to type. Before, it
+  said "no miscalibration found" wherever nothing was off, and gave the rule as two commands with
+  blanks. The owner's `protocol.md` is passed on as it is, on top of that.
+- **A refused run is told one line**, `ana try`, which logs the prediction, runs the command and grades
+  it. Both logs count it as `ana_run`. Its claim is read from what it printed, because the command
+  does not hold it, and in both arms the post-tool hook adds the model to that claim's tags.
+- **A claim can be that a run fails** (`--fails`). Rule 1 still takes the run as it ended, so a run
+  that was to fail counts as a failed one. Nothing sets such runs aside, because in an OFF week no pin
+  would tell them from the others. If the tool leads to more of them, ON weeks look worse than they
+  are: before a difference is read, the claims of ON weeks with a `check_fails` are to be counted.
+
+Nothing here changes a rule, an outcome or the draw.
+
 ## Addendum 5, 2026-11-08: the test surface, and the refusal as an experiment, before any data
 
 Written before the logger below had recorded a line, and before addendum 4's first week. Two

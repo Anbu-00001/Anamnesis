@@ -360,20 +360,22 @@ fn the_rule_is_injected_at_session_start_only_when_the_reminder_is_on() {
     let ctx = v["hookSpecificOutput"]["additionalContext"]
         .as_str()
         .unwrap();
+    let (_, rule) = ctx.split_once("Standing rule: ").expect(ctx);
     for must in [
-        "Standing rule",
-        "ana add",
-        "--check",
-        "ana run",
-        "BEFORE the run",
-        "kind:tests-pass",
+        "before you test a change of yours, predict and run in one line:",
+        "\n  ana try PROB \"<what you expect>\" -- <test command>\n",
+        "PROB is your honest probability",
+        "put --fails before the --",
+        "bare run is refused",
     ] {
-        assert!(ctx.contains(must), "the rule must say {must:?}:\n{ctx}");
+        assert!(rule.contains(must), "the rule must say {must:?}:\n{ctx}");
     }
+    assert!(!rule.contains("0."), "a number to copy:\n{ctx}");
+    assert!(ctx.len() < 300, "{} bytes:\n{ctx}", ctx.len());
     assert_eq!(
         ctx.matches('⟢').count(),
-        2,
-        "the engine header and the rule, nothing forged:\n{ctx}"
+        1,
+        "the engine header, nothing forged:\n{ctx}"
     );
     let off = hook(&s, "session-start", &start, false);
     assert!(

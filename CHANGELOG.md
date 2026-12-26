@@ -271,6 +271,12 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Changed
 
+- **What the agent reads when a session opens** takes at most 500 bytes, where it took up to three
+  times that with the reminder on. It says one thing about the record, a proven one first, and
+  nothing where nothing is off: "no miscalibration found" is gone from it, and stays in the reports.
+  Then come the predictions due in the project, as many as there is room for, and the rule on one line
+  to type. The checkpoint in mid-session is as short. The owner's `protocol.md` is still passed on as
+  it is written.
 - **What the agent reads when a bare test run is refused** is one line to type instead of two
   commands with blanks: `ana try PROB "<what you expect>" -- <the run, as it was typed>`. It takes
   520 bytes where it took 770, and has no number in it for the agent to copy. The refusal of an

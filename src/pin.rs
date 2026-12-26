@@ -1324,7 +1324,7 @@ fn deny(reason: String) -> Value {
 
 /// The rule as injected at the start of a session. Static text: nothing from the ledger.
 pub fn standing_rule() -> String {
-    "⟢ Standing rule on this machine, set by its owner and not optional: every time you are about to run a project's tests to check a change you made, FIRST log a pinned prediction, then run the tests through `ana run`.\n  1. ana add \"<what you expect, e.g. all tests pass first try>\" --prob <your honest probability> --by <today's date> --tags who:claude,kind:tests-pass,project:<repo folder name, lowercase>,session:<today's date>,model:<your model> --check \"<the exact test command>\"\n  2. ana run <the id it printed> -- <that exact command>   (from the directory the tests run in)\nThe prediction must exist BEFORE the run. The first bare test run of a session is refused with these steps; a run through `ana run` never is.".to_string()
+    "Standing rule: before you test a change of yours, predict and run in one line:\n  ana try PROB \"<what you expect>\" -- <test command>\nPROB is your honest probability. If you expect it to fail, put --fails before the --. A first bare run is refused.".to_string()
 }
 
 /// How long a per-session marker is kept. The files are a few bytes each, one set per

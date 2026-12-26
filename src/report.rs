@@ -298,7 +298,7 @@ pub fn ranges_proven_off(d: &ReportData) -> Option<String> {
         .map(|m| format!(" Make them about {m:.2} times as wide."))
         .unwrap_or_default();
     Some(format!(
-        "your number ranges are {way}: they caught {} of the values, and were meant to catch {}.{resize}",
+        "your number ranges are {way}: they caught {} of the values and should catch {}.{resize}",
         pct(num.empirical_coverage),
         pct(num.nominal_coverage)
     ))

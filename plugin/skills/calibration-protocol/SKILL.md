@@ -70,7 +70,8 @@ bias; resolving immediately is how you beat it.
 
 ## How to use the result
 
-At session start you'll see your standing calibration injected automatically.
+At session start you are told the one thing that is most off in your record. If nothing is said,
+nothing was found, which is no proof that you are calibrated; `ana report` shows the whole.
 Act on it:
 - **Overconfident** (positive gap) → widen estimates, hedge claims, add slack to plans.
 - **Underconfident** → trust your high-probability calls more.
