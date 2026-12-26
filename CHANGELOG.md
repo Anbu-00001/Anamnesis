@@ -200,6 +200,9 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   one does not start either, nothing is installed and the installer says so.
 - `plugin/install.sh` ended in an error of `jq`'s or of the shell's where `~/.claude/settings.json`
   is empty or broken. It now names the file and says that nothing was changed.
+- **The MCP `amend` gave a stored statement back as it stood.** Correcting only the tags of an
+  imported claim put its whole text before the agent, 500 KB of it in the test, line breaks, markup
+  and all. It is one bounded line now, as from `list`.
 - **The release workflow ran a third party's action beside the token that signs the binaries**, and
   named it by a tag, which can be moved to other code. Every action is now named by its commit, in
   CI too, and the build attestation is made in a job of its own, where only GitHub's actions run.
@@ -218,7 +221,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   effect found (mean Brier 0.120 with the checkpoint, 0.133 without, p = 0.62). Corrected in the
   documents: SECURITY.md said that releases carry no build attestation (they do since 0.6.0),
   METHODS.md gave the horizon of a claim without a date as 30 days (it is 1 to 7), and README
-  gave the wrong crate name for uninstalling.
+  gave the wrong crate name for uninstalling. `ana where` does not print every path, and the
+  checkpoint repeats the standing line and does not ask for `/calibration`, as the plugin's page said.
 - `ana trial start` refuses a start before Monday 2027-01-18 (it was 2027-01-04). The trial was
   postponed before any data, until its outcome log has been seen to work.
 

@@ -31,7 +31,7 @@ use crate::{report, store, untrusted};
 const DEFAULT_LIST: u64 = 100;
 const MAX_LIST: u64 = 1000;
 
-/// How much of a stored statement `list` returns in its structured reply. Longer
+/// How much of a stored statement `list` and `amend` return in their structured reply. Longer
 /// than the one-line text form, because a program may want the claim whole; still
 /// bounded, because one 500 KB statement should not become 500 KB of context.
 const STRUCTURED_STATEMENT: usize = 300;
@@ -742,12 +742,21 @@ fn tool_amend(args: &Value, ledger: &Path) -> ToolResult {
         c.tags = new;
     }
     c.amendments.push(am);
-    let (cid, stmt, tg) = (c.id.clone(), c.statement.clone(), c.tags.clone());
+    // What was not amended is stored text, and may be anybody's.
+    let reply = (
+        format!(
+            "[{}] amended — \"{}\"",
+            c.id,
+            untrusted::line(&c.statement, untrusted::MAX_LINE)
+        ),
+        Some(json!({
+            "id": c.id,
+            "statement": untrusted::line(&c.statement, STRUCTURED_STATEMENT),
+            "tags": c.tags.iter().map(|t| untrusted::tag(t)).collect::<Vec<_>>()
+        })),
+    );
     store::save(ledger, &led).map_err(|e| e.to_string())?;
-    Ok((
-        format!("[{cid}] amended — \"{stmt}\""),
-        Some(json!({ "id": cid, "statement": stmt, "tags": tg })),
-    ))
+    Ok(reply)
 }
 
 fn tool_calibration(args: &Value, ledger: &Path) -> ToolResult {

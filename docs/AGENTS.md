@@ -3,12 +3,13 @@
 ## For agents: calibration that follows you everywhere
 
 Most agent-memory tools record what happened. This one keeps score: whether the
-agent's stated confidence matched what actually followed. Two surfaces ship in
-this repo:
+agent's stated confidence matched what actually followed. Two ways to connect
+an agent ship in this repo:
 
 - **`ana mcp`** — a [Model Context Protocol](https://modelcontextprotocol.io)
   server over stdio exposing `predict` / `update` / `resolve` / `calibration` /
-  `recalibrate` / `decide` / `list` as tools, so any MCP host (Claude, Cursor, Cline, …) can keep
+  `recalibrate` / `decide` / `void` / `amend` / `list` as tools, so any MCP host (Claude, Cursor,
+  Cline, …) can keep
   a calibration ledger *and act on it*:
   ```jsonc
   { "mcpServers": { "anamnesis": { "command": "ana", "args": ["mcp"] } } }
@@ -21,9 +22,9 @@ this repo:
 - **A Claude Code plugin** ([plugin/](../plugin/)) whose `SessionStart` hook injects
   your standing over/under-confidence into *every* project before you plan — e.g.
   *"OVERCONFIDENT +20pts; worst on kind:bug-hypothesis — add slack."* A companion
-  `UserPromptSubmit` hook then re-surfaces that calibration as a **self-introspection
-  checkpoint on about one prompt in 7**, nudging you to re-read the report and adjust
-  mid-session — because the session-start banner is easy to forget twenty edits in.
+  `UserPromptSubmit` hook then repeats that line as a **self-introspection
+  checkpoint on about one prompt in 7**, with the rule to log before acting, because
+  the session-start banner is easy to forget twenty edits in.
   Which prompts get it is drawn at random (a hash of the session and the prompt
   number, so it is reproducible), and every draw is logged to `checkpoints.jsonl`
   beside the ledger. That makes it an experiment: prompts with and without the
@@ -53,9 +54,9 @@ this repo:
 
   Design notes: [docs/agent-plugin-design.md](agent-plugin-design.md).
 
-Three surfaces reach the same binary. Hooks fire on the session lifecycle, MCP
-tools are called deliberately by the agent, and both read and write one local JSON
-file; the current verdict is fed back into the session context so the next
+Hooks, MCP tools and the command line all reach the same binary. Hooks fire on the session
+lifecycle, MCP tools are called deliberately by the agent, and all of them read and write one
+local JSON file; the current verdict is fed back into the session context so the next
 estimate is made in light of the last hundred. Nothing leaves the machine.
 
 ```mermaid

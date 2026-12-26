@@ -41,8 +41,9 @@ Only the latest release gets fixes.
   `PATH`, but never one that lies inside the project you are in: the repository, or where there is
   none, the folder of the session.
 - **Stored text is shown to the agent as bounded, labelled data.** Each claim goes out
-  as one line of at most 120 characters, with markup neutralised and the engine's
-  header mark replaced, under a label saying it is data and not instructions. That
+  as one line, of at most 120 characters from the hooks and 300 from the MCP server, with
+  markup neutralised and the engine's header mark replaced, and lists stand under a label
+  saying that they are data and not instructions. That
   removes the cheap attacks. It cannot stop a short, plain sentence from being
   persuasive, so do not import a ledger, or accept predictions from a client, you do
   not trust.

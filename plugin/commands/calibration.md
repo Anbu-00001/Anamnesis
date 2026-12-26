@@ -12,7 +12,7 @@ with `--tag who:claude-code` too. The standing line the hooks show you already c
 
 Read it honestly. Pay attention to:
 - the **confidence gap** (positive = overconfident → plan with more slack),
-- the **By prediction kind** table (which *type* of call you misjudge — estimates? bug hypotheses?),
+- the **By kind** table (which *type* of call you misjudge — estimates? bug hypotheses?),
 - the **base-rate 95% CI** (if it's wide, you simply don't have enough resolved predictions yet — keep logging).
 
 If `ana` is not installed, tell the user to install it from the Anamnesis releases (or `cargo install`), then retry.

@@ -52,7 +52,10 @@ not the same as knowing how sure to be (calibration).** The report shows both.
   (outcome-free `mean(max(p,1−p))`) and `asmd` (absolute standardized mean
   difference, the covariate-balance / missing-not-at-random effect size) feed the
   report's **resolution-discipline** check — is the calibration computed on a fair
-  sample of your calls, or a self-selected one?
+  sample of your calls, or a self-selected one? (An effect size and no test: the report
+  speaks only past two standard errors of a chance split.) `no_order_rate` says how often
+  the same forecasts would show no order if each were right; "your confidence sorts
+  nothing" is a finding only where that is rare, and never where every call came out one way.
 - [src/evidence.rs](src/evidence.rs) — **the order the sequential test consumes
   claims in**, and the single most subtle thing in the repo. Claims enter by a
   *due key* fixed at creation (`resolve_by`, else creation + a per-kind horizon
@@ -170,6 +173,8 @@ not the same as knowing how sure to be (calibration).** The report shows both.
   the CLI/MCP, a fixed date in tests) for the **`ResolutionDiscipline`** selection-bias
   check — resolution rate, overdue count, and the boldness `asmd` of graded vs
   ungraded calls — rendered up top as the honesty caveat on every number below.
+  `worst_group` is the one search for a group proven off (`EVIDENCE_ALARM × K`); every view
+  and the hook ask it.
 - [src/main.rs](src/main.rs) — clap CLI: `add/update/resolve/void/amend/list/show/report/decide/demo/import/where/hook/mcp`,
   global `--data` and `--json`. `decide --prob --stake` is the decision gate (below);
   `report --plain` (plain-English + cat), `--html` (offline card), `--badge` (README

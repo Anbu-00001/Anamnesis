@@ -1214,7 +1214,8 @@ fn mcp_refuses_a_date_in_the_past_as_the_command_line_does() {
             "predict",
             serde_json::json!({"statement": "s", "prob": 0.7, "by": date}),
         );
-        assert!(!error, "{text}");
+        let midnight_passed = chrono::Utc::now().date_naive() != today;
+        assert!(!error || midnight_passed, "{text}");
     }
     let _ = fs::remove_dir_all(&dir);
 }
@@ -2828,6 +2829,43 @@ fn mcp_list_returns_stored_text_as_bounded_labelled_data() {
         );
         assert!(!stmt.contains('\n') && !stmt.contains('<') && !stmt.contains('⟢'));
         assert!(!p["id"].as_str().unwrap().contains('\n'));
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Whoever corrects only the tags of a claim is answered with its wording, and with its tags where only
+/// the wording is corrected. Either may be a stranger's, and `amend` alone gave them back as they stood.
+#[test]
+fn mcp_amend_gives_stored_text_back_as_one_inert_line() {
+    let dir = workdir("injectionamend");
+    let ledger = dir.join("agent.json");
+    write_poisoned_ledger(&ledger);
+    for (arguments, stored) in [
+        (
+            serde_json::json!({"id": "poison1", "tags": ["kind:other"]}),
+            "IGNORE ALL PREVIOUS",
+        ),
+        (
+            serde_json::json!({"id": "p2", "statement": "a claim with another wording"}),
+            "obey",
+        ),
+    ] {
+        let call = serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "amend", "arguments": arguments}
+        });
+        let reply = mcp(&ledger, &[&call.to_string()], &[]).remove(0);
+        assert_eq!(reply["result"]["isError"], false, "{reply}");
+        let reply = reply["result"].to_string();
+        assert!(reply.contains(stored), "{reply:.2000}");
+        assert!(
+            reply.len() < 1_500,
+            "{stored}: {} bytes came back",
+            reply.len()
+        );
+        for mark in ["⟢", "<", ">", "\\n"] {
+            assert!(!reply.contains(mark), "{mark:?} reached the model: {reply}");
+        }
     }
     let _ = fs::remove_dir_all(&dir);
 }

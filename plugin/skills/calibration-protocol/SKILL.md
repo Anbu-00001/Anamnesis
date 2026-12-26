@@ -70,7 +70,7 @@ At session start you'll see your standing calibration injected automatically.
 Act on it:
 - **Overconfident** (positive gap) → widen estimates, hedge claims, add slack to plans.
 - **Underconfident** → trust your high-probability calls more.
-- Watch the **By prediction kind** table: you may be calibrated on tests but wildly
+- Watch the **By kind** table: you may be calibrated on tests but wildly
   overconfident on bug hypotheses. Adjust *per type*.
 - **Don't over-react to a handful of calls.** The report's *"Is it real?"* line is an
   anytime-valid test — only treat the miscalibration as established once it says

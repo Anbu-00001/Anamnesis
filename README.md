@@ -117,7 +117,7 @@ calls there is no verdict; the report lists the calls graded so far instead.
 | `ana report` | the calibration report; `--plain`, `--json`, `--html`, `--badge` |
 | `ana decide --prob 0.7 --stake 5` | proceed, verify or abstain, corrected by your record |
 | `ana add ... --check "cargo test"` then `ana run <id> -- cargo test` | a prediction graded by the command's own exit status |
-| `ana import history.csv` | bring an existing history (`statement, prob, created, resolve_by, outcome, resolved_at, tags`) |
+| `ana import history.csv` | bring an existing history (`statement, prob, created, resolve_by, outcome, resolved_at, tags`); a second run would log every row again |
 | `ana void`, `ana amend`, `ana list`, `ana show`, `ana where` | annul, fix a typo, browse, find your files |
 
 ## With Claude Code, or any MCP client
@@ -144,7 +144,7 @@ and `list` to any MCP client. Details: [docs/AGENTS.md](docs/AGENTS.md) and
 - **The agent's ledger and logs:** `~/.anamnesis/`. This holds `agent.json`, the hooks'
   logs (`protocol.jsonl`, `outcomes.jsonl`, `checkpoints.jsonl`; never a prompt, a command,
   a file name or any output), your bets (`bets.json`) and the prebuilt binary (`bin/`).
-  `ana where` prints every path.
+  `ana where` prints the path of both ledgers, and when each hook last ran.
 - **Network:** none. The installer downloads from GitHub releases, and that is all.
 - **What a model sees:** the hooks' short context lines. Any claim text in them goes out
   as one bounded line, labelled as stored data. Nothing is said in a trial's OFF week.
