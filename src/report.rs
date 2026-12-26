@@ -697,7 +697,9 @@ pub fn verdict_from(
         // eleven levels stays under that floor at an e-value past 1,000. Now, and only now, look
         // at the direction.
         let bias = directional_bias.unwrap_or(0.0);
-        if bias.abs() >= BIAS_DOMINATES && bias.abs() > confidence_gap.map_or(0.0, f64::abs) {
+        // Where every call goes one way the two are one number, up to the last bit of a sum.
+        let over_the_gap = bias.abs() - confidence_gap.map_or(0.0, f64::abs) > 1e-9;
+        if bias.abs() >= BIAS_DOMINATES && over_the_gap {
             return if bias > 0.0 {
                 Verdict::BiasedYes
             } else {
@@ -4384,6 +4386,25 @@ mod tests {
         let cat = mood(&d);
         assert_eq!(cat.name, "CLOSE");
         assert!(cat.gloss.starts_with("calibration 99/100"), "{}", cat.gloss);
+    }
+
+    /// Where every call says yes, or every one no, the lean and the confidence gap are one number
+    /// reached by two sums. The last bit of them chose the word, and nearly half of such records read
+    /// "leans yes".
+    #[test]
+    fn calls_that_all_go_one_way_do_not_lean_they_are_too_sure() {
+        let verdict = |ledger| ReportData::compute(&ledger, None, 10, td()).verdict;
+        for n in 30..90 {
+            let hits = n / 2;
+            let yes = rows(&[(0.9, n, hits), (0.95, n, hits)]);
+            assert_eq!(verdict(yes), Verdict::Overconfident, "{n} of each");
+            let no = rows(&[(0.1, n, n - hits), (0.05, n, n - hits)]);
+            assert_eq!(verdict(no), Verdict::Overconfident, "{n} of each");
+        }
+        let leans = rows(&[(0.7, 40, 14), (0.3, 40, 1)]);
+        assert_eq!(verdict(leans), Verdict::BiasedYes);
+        let leans = rows(&[(0.7, 40, 39), (0.3, 40, 26)]);
+        assert_eq!(verdict(leans), Verdict::BiasedNo);
     }
 
     /// `decide --tag` and `recalibrate` are asked about one kind of call, and answer from it alone.

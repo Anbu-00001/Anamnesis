@@ -162,6 +162,9 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   and 22 after 50. The verdict is now given only where an order would have shown: not where all
   calls came out one way, and not where more than one in twenty records drawn from the same
   forecasts show none either.
+- **A record of calls that all say yes read "leans yes" or "overconfident" by the last bit of a sum.**
+  The two measures are one number there, reached in two ways, and nearly half of such records got the
+  first word, which names no figures. They read "overconfident" now.
 - **Under a withheld verdict the badge and the card still showed a score.** The verdict is withheld
   when more than one settled claim in ten was voided or reworded, because every score then describes
   a tidied record. The Brier score and the gauge stood there all the same, the full report judged
