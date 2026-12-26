@@ -109,8 +109,9 @@ fn the_first_bare_test_run_is_denied_with_the_line_to_type_and_the_second_is_all
         denied(&out).unwrap_or_else(|| panic!("the first bare test run must be denied:\n{out}"));
     for must in [
         "\n  ana try PROB \"<what you expect>\" -- cargo test\n",
-        "PROB is your honest probability",
-        "--fails",
+        // With --fails, "how likely?" was asked of the test by one reader and of the sentence by another.
+        "PROB is your chance, from 0 to 1, of being right.",
+        "If you expect the run to fail, put --fails before the `--`",
         "Nothing was run",
         "before the run",
     ] {
@@ -243,6 +244,42 @@ fn a_prediction_already_logged_but_not_run_through_ana_run_is_pointed_at_ana_run
         assert_eq!(log(&s)[n]["action"], "denied_unrun_pin");
     }
 
+    // One logged by another session is that session's, and may be about other code: a `cargo test`
+    // run here would have settled what somebody said of another project's tests.
+    for (n, (origin, project, own)) in [
+        (None, "project", true),
+        (None, "elsewhere", false),
+        (Some("mine"), "elsewhere", true),
+        (Some("theirs"), "project", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut claim = serde_json::json!({
+            "id": "pin002", "statement": "the suite passes", "created_at": now, "resolve_by": "2099-01-01",
+            "tags": ["who:claude", format!("project:{project}")], "kind": "binary", "check": "cargo test",
+            "forecasts": [{"at": now, "prob": 0.8}]
+        });
+        let here = format!("mine{n}");
+        if let Some(who) = origin {
+            let who = if who == "mine" { here.as_str() } else { who };
+            claim["origin"] = serde_json::json!({ "session": who });
+        }
+        let ledger = serde_json::json!({ "claims": [claim] }).to_string();
+        fs::write(&s.ledger, ledger).unwrap();
+        let reason = denied(&hook(&s, "pre-tool", &payload(&here, "cargo test"), true)).unwrap();
+        assert_eq!(
+            reason.contains("ana run pin002"),
+            own,
+            "{origin:?}, {project}: {reason}"
+        );
+        assert_eq!(
+            reason.contains("ana try"),
+            !own,
+            "{origin:?}, {project}: {reason}"
+        );
+    }
+
     // A pin from hours ago is not this run's pin.
     fs::write(
         &s.ledger,
@@ -362,10 +399,10 @@ fn the_rule_is_injected_at_session_start_only_when_the_reminder_is_on() {
         .unwrap();
     let (_, rule) = ctx.split_once("Standing rule: ").expect(ctx);
     for must in [
-        "before you test a change of yours, predict and run in one line:",
+        "to test your changes, predict and run in one line:",
         "\n  ana try PROB \"<what you expect>\" -- <test command>\n",
-        "PROB is your honest probability",
-        "put --fails before the --",
+        "PROB is your chance (0 to 1) of being right.",
+        "If you expect a failure, put --fails before the --",
         "bare run is refused",
     ] {
         assert!(rule.contains(must), "the rule must say {must:?}:\n{ctx}");

@@ -181,9 +181,10 @@ itself and prints what it prints. Its exit status grades the claim, and is `ana`
 too. The claim is due today and gets its tags by itself:
 `project:<the repository's folder>`, for a test run `kind:tests-pass`, and in a shell of Claude Code
 `who:claude` and `session:<date>`; `--tags` adds more. The post-tool hooks add `model:`, which the
-command cannot know, from Claude Code's own transcript. If the run should fail, put `--fails` before
-the `--`. A sentence that says the opposite, such as "the new test fails" without `--fails`, is
-refused before anything is logged or run, and so is a command that settles nothing.
+command cannot know, from Claude Code's own transcript. If your sentence says that the run fails, put
+`--fails` before the `--`: the claim is then TRUE where the command failed. A sentence that says the
+opposite, such as "the new test fails" without `--fails`, is refused before anything is logged or
+run, and so is a command that settles nothing.
 
 A run that gives no answer, because no test ran or a signal ended it, leaves the claim open, and the
 same line typed again on the same day asks the same question again; another probability is kept as a

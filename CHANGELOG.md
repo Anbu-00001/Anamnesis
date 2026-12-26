@@ -262,6 +262,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **The line to settle a claim could not always be pasted.** A `<` in the pinned command was shown as
   a look-alike and a long command was cut, so `ana run` refused the very line that `ana show` gave.
   It gives the command as it was pinned now, and a message that cannot says where it stands.
+- **The reminder could point an agent to another session's claim.** It named whichever pinned claim was
+  the last in half an hour, and `ana run` holds a claim to the words of its command: a `cargo test` in
+  one project would have settled what was said of another's. It names only the session's own, or where
+  a claim does not say whose it is, one of this project.
 - **`ana run` ended with 1 where a program could not be started or was killed**, which reads as a
   failed test. It ends with 127, 126, or 128 and the signal's number, as a shell and `env` do.
 - **A chance of 0.996 was shown as 100%**, which nobody had said. It is shown as 99.6%, here and in

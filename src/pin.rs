@@ -702,14 +702,26 @@ pub(crate) fn runs_in(cmd: &str) -> Runs {
     runs
 }
 
-/// The most recent pinned, unsettled claim, if it was logged recently enough to be for
-/// this run.
-fn recent_open_pin(ledger: &Ledger) -> Option<&Claim> {
+/// The most recent pinned, unsettled claim of this session, if it was logged recently enough to be
+/// for this run. `ana run` holds a claim to the words of its command and not to the folder, so one of
+/// another session would be settled by this one's code. A claim that does not say whose it is, as one
+/// logged over MCP, has to be of this project.
+fn recent_open_pin<'a>(ledger: &'a Ledger, run: &Run) -> Option<&'a Claim> {
     let cutoff = Utc::now() - Duration::minutes(PIN_WINDOW_MINUTES);
+    let session = |c: &Claim| Some(c.extra.get("origin")?.get("session")?.as_str()?.to_string());
+    let here = |t: &String| {
+        let project = t.strip_prefix("project:");
+        project.is_some_and(|p| p == run.project || run.repo.as_deref() == Some(p))
+    };
+    let own = |c: &Claim| match session(c) {
+        Some(id) => id == untrusted::tag(run.session),
+        None => c.tags.iter().any(here),
+    };
     ledger
         .claims
         .iter()
         .filter(|c| c.is_open() && !c.is_void() && c.pinned().is_some() && c.created_at > cutoff)
+        .filter(|c| own(c))
         .max_by_key(|c| c.created_at)
 }
 
@@ -1310,7 +1322,7 @@ fn one_line(cmd: &str, run: &str, more: &str) -> String {
         "<the plain test command>"
     };
     format!(
-        "\n  ana try PROB \"<what you expect>\"{more} -- {run}\nPROB is your honest probability, from 0 to 1. If you expect the run to fail, put --fails before the `--`. Type the line where the tests run; it prints what the command prints and exits as it does."
+        "\n  ana try PROB \"<what you expect>\"{more} -- {run}\nPROB is your chance, from 0 to 1, of being right. If you expect the run to fail, put --fails before the `--`. Type the line where the tests run; it prints what the command prints and exits as it does."
     )
 }
 
@@ -1324,7 +1336,7 @@ fn deny(reason: String) -> Value {
 
 /// The rule as injected at the start of a session. Static text: nothing from the ledger.
 pub fn standing_rule() -> String {
-    "Standing rule: before you test a change of yours, predict and run in one line:\n  ana try PROB \"<what you expect>\" -- <test command>\nPROB is your honest probability. If you expect it to fail, put --fails before the --. A first bare run is refused.".to_string()
+    "Standing rule: to test your changes, predict and run in one line:\n  ana try PROB \"<what you expect>\" -- <test command>\nPROB is your chance (0 to 1) of being right. If you expect a failure, put --fails before the --. A first bare run is refused.".to_string()
 }
 
 /// How long a per-session marker is kept. The files are a few bytes each, one set per
@@ -1424,7 +1436,7 @@ pub fn pre_tool(input: &Value, ledger: &Ledger, ledger_path: &Path) -> Option<Va
         log(ledger_path, &run, runner, "allowed_after_nudge");
         return None;
     }
-    let pin = recent_open_pin(ledger);
+    let pin = recent_open_pin(ledger, &run);
     let action = if pin.is_some() {
         "denied_unrun_pin"
     } else {
