@@ -19,7 +19,7 @@ use anamnesis::model::{
     Outcome, Resolution,
 };
 use anamnesis::scoring::{self, NumericSample};
-use anamnesis::untrusted::printable;
+use anamnesis::untrusted::{line, printable, tag, MAX_LINE};
 use anamnesis::{mcp, report, store};
 
 // What everything below prints with. The macros of `std` panic once the reader has gone, as it has
@@ -396,7 +396,6 @@ fn main() -> ExitCode {
 fn cmd_run(cli: &Cli, id: &str, command: &[String]) -> Result<ExitCode, String> {
     use anamnesis::hook::{judge_run, RunJudgement};
     use anamnesis::model::{collapse_spaces, ResolvedBy};
-    use anamnesis::untrusted::{line, MAX_LINE};
 
     let path = data_path(cli)?;
     let ledger = store::load(&path).map_err(|e| load_error(&path, e))?;
@@ -581,6 +580,18 @@ fn cmd_where(cli: &Cli) -> Result<(), String> {
     let human = data_path(cli);
     let agent = agent_ledger_path();
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    // Of both ledgers, or of the one that was named. One that cannot be read has none to show.
+    let mut files: Vec<&PathBuf> = match &cli.data {
+        Some(named) => vec![named],
+        None => human.iter().chain(&agent).collect(),
+    };
+    files.dedup();
+    let today = Utc::now().date_naive();
+    let never_failed: Vec<_> = files
+        .into_iter()
+        .filter_map(|p| store::load(p).ok())
+        .flat_map(|l| anamnesis::check::never_failed(&l, today))
+        .collect();
 
     if cli.json {
         let describe = |p: &Result<PathBuf, String>| match p {
@@ -604,6 +615,10 @@ fn cmd_where(cli: &Cli) -> Result<(), String> {
             "data_flag": cli.data.as_ref().map(|p| p.display().to_string()),
             "hooks": anamnesis::hook::hook_stats().iter().map(|h| json!({
                 "event": h.event, "last": h.last, "fires": h.fires, "model_bytes": h.model_bytes,
+            })).collect::<Vec<_>>(),
+            "never_failed": never_failed.iter().map(|c| json!({
+                "check": c.check, "project": c.project, "passes": c.passes,
+                "expected_failures": c.expected, "chance": c.chance, "ungraded": c.ungraded,
             })).collect::<Vec<_>>(),
         }));
         return Ok(());
@@ -663,6 +678,21 @@ fn cmd_where(cli: &Cli) -> Result<(), String> {
         );
     }
     println!("  (counted since this engine was installed; tokens are bytes / 4, a rough guide)");
+    // A check that cannot fail is the other silent failure.
+    if !never_failed.is_empty() {
+        println!("\nchecks that have never failed (break something once, and see that each can)");
+    }
+    for c in &never_failed {
+        println!(
+            "  `{}`  {}: {} passes, {:.1} failures expected, {} without a grade{}",
+            line(&c.check, MAX_LINE),
+            tag(&c.project),
+            c.passes,
+            c.expected,
+            c.ungraded,
+            if c.is_odd() { "  <- odd" } else { "" }
+        );
+    }
     Ok(())
 }
 
@@ -1731,7 +1761,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 println!("  tags: {}", printable(&c.tags.join(", ")));
             }
             if let Some(check) = &c.check {
-                let shown = anamnesis::untrusted::line(check, anamnesis::untrusted::MAX_LINE);
+                let shown = line(check, MAX_LINE);
                 println!(
                     "  check: `{shown}` — settle it with: ana run {} -- {shown}",
                     c.id

@@ -1233,6 +1233,125 @@ fn the_stop_hook_never_asks_the_conversation_to_continue() {
     let _ = fs::remove_dir_all(&s.dir);
 }
 
+/// Claims pinned to `check` in the fixtures' project, each with its probability and how its run was
+/// graded: `true`, `false`, or `""` for one that was voided without a grade.
+fn pinned_runs(s: &Setup, check: &str, runs: &[(f64, &str)]) {
+    let at = (chrono::Utc::now() - chrono::Duration::days(2)).to_rfc3339();
+    let claims: Vec<serde_json::Value> = runs
+        .iter()
+        .enumerate()
+        .map(|(i, (prob, outcome))| {
+            let mut c = serde_json::json!({
+                "id": format!("run{i}"), "statement": "the suite passes", "created_at": at,
+                "resolve_by": "2099-01-01", "kind": "binary", "check": check,
+                "tags": ["who:claude", "kind:tests-pass", "project:project"],
+                "forecasts": [{"at": at, "prob": prob}]
+            });
+            if outcome.is_empty() {
+                c["void"] = serde_json::json!({"at": at, "reason": "not graded"});
+            } else {
+                c["resolution"] =
+                    serde_json::json!({"at": at, "outcome": outcome, "resolved_by": "auto"});
+            }
+            c
+        })
+        .collect();
+    fs::write(
+        &s.ledger,
+        serde_json::json!({ "claims": claims }).to_string(),
+    )
+    .unwrap();
+}
+
+/// A check that cannot fail looks like one that never had to. Where the forecasts say that one of
+/// its runs should have failed by now, the person is told, who can break something and look. The
+/// agent is not, and an OFF week of the trial changes nothing about it.
+#[test]
+fn a_check_that_has_never_failed_is_told_to_the_person_and_never_to_the_model() {
+    let stop = |s: &Setup, session: &str, dir: &str| {
+        let payload = serde_json::json!({"session_id": session, "cwd": dir});
+        hook(s, "stop", &payload.to_string())
+    };
+    let where_ = |s: &Setup| {
+        let out = Command::new(ANA)
+            .arg("where")
+            .env("ANAMNESIS_AGENT_DATA", &s.ledger)
+            .env_remove("ANAMNESIS_DATA")
+            .env("HOME", &s.dir)
+            .env("USERPROFILE", &s.dir)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).to_string()
+    };
+
+    let s = setup("neverfailed");
+    enrol_off_this_week(&s);
+    let mut runs = vec![(0.7, "true"); 14];
+    runs.push((0.7, ""));
+    pinned_runs(&s, "npm test", &runs);
+    assert_eq!(
+        stop(&s, "a", "/work/other"),
+        "",
+        "that is another project's"
+    );
+    let out = stop(&s, "a", "/work/project");
+    let reply: serde_json::Value = serde_json::from_str(&out).unwrap_or_default();
+    let told = reply["systemMessage"]
+        .as_str()
+        .unwrap_or("nothing was said");
+    for part in [
+        "`npm test` has never failed",
+        "passed all 14 pinned runs",
+        "about 4 of them to fail",
+        "1 more got no grade",
+    ] {
+        assert!(told.contains(part), "no {part:?} in: {told}");
+    }
+    assert!(reply.get("hookSpecificOutput").is_none(), "{out}");
+    assert_eq!(stop(&s, "a", "/work/project"), "", "said twice in a day");
+    assert_eq!(stop(&s, "b", "/work/project"), "", "said twice in a day");
+    let page = where_(&s);
+    assert!(
+        page.contains("`npm test`") && page.contains("14 passes"),
+        "{page}"
+    );
+
+    // Another check has its own day, and shares the message with what is overdue.
+    pinned_runs(&s, "npm run e2e", &vec![(0.7, "true"); 14]);
+    let mut v: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&s.ledger).unwrap()).unwrap();
+    v["claims"].as_array_mut().unwrap().push(serde_json::json!({
+        "id": "late", "statement": "x", "created_at": "2024-01-01T00:00:00Z", "kind": "binary",
+        "resolve_by": "2024-02-01", "tags": [],
+        "forecasts": [{"at": "2024-01-01T00:00:00Z", "prob": 0.6}]
+    }));
+    fs::write(&s.ledger, v.to_string()).unwrap();
+    let out = stop(&s, "e", "/work/project");
+    assert!(out.contains("`npm run e2e` has never failed"), "{out}");
+    assert!(
+        out.contains("1 prediction(s) are past their due date"),
+        "{out}"
+    );
+
+    // Ten passes at 95% are no surprise. The page that is asked for lists them all the same.
+    pinned_runs(&s, "make check", &vec![(0.95, "true"); 10]);
+    assert_eq!(stop(&s, "c", "/work/project"), "", "nothing to wonder at");
+    assert!(where_(&s).contains("`make check`"));
+    // Nine are too few, whatever was expected of them, and one failure settles it.
+    for (check, runs) in [
+        ("make few", vec![(0.4, "true"); 9]),
+        (
+            "make red",
+            [vec![(0.7, "true"); 14], vec![(0.7, "false")]].concat(),
+        ),
+    ] {
+        pinned_runs(&s, check, &runs);
+        assert_eq!(stop(&s, "d", "/work/project"), "", "{check}");
+        assert!(!where_(&s).contains(check), "{check}");
+    }
+    let _ = fs::remove_dir_all(&s.dir);
+}
+
 #[test]
 fn the_stop_hook_is_silent_when_nothing_is_overdue() {
     let s = setup("stopquiet");

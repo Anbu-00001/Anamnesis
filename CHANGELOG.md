@@ -5,6 +5,14 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Added
+
+- **You are told of a check that has never failed.** A check that cannot fail looks like one that
+  never had to, and a score rests on both alike. Where a pinned check has passed ten times or more
+  and never failed, and the agent's own numbers gave that less than one chance in a hundred, the
+  Stop hook says so to you, never to the model, once a day until it has failed once. `ana where`
+  lists every check with ten passes and no failure.
+
 ### Fixed
 
 - **The outcome log could not say how real test runs ended.** `graded` in `outcomes.jsonl` needs

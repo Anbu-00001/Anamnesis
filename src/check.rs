@@ -13,6 +13,7 @@
 //! anyone can have written, and a command read from one would be remote code execution
 //! by import.
 
+use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,7 +21,10 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use chrono::NaiveDate;
+
 use crate::hook::{assignment, RunFacts};
+use crate::model::{Ledger, ResolvedBy};
 use crate::pin;
 use crate::untrusted;
 
@@ -274,6 +278,74 @@ pub fn pinned_message(id: &str, check: &str) -> String {
     )
 }
 
+/// A check that passed every time a machine graded it.
+///
+/// One that cannot fail looks the same as one that never had to, and a score rests on both alike.
+/// It happened here: the grader could not read how one project's test command fails, recorded its
+/// passes for days, and nothing said so.
+pub struct NeverFailed {
+    pub check: String,
+    pub project: String,
+    pub passes: usize,
+    /// How many of these runs should have failed by the forecasts made before them.
+    pub expected: f64,
+    /// The chance that none did, if those forecasts were right.
+    pub chance: f64,
+    /// Older claims on the same check that have no grade, open or voided: a failure that could not
+    /// be read ends there.
+    pub ungraded: usize,
+}
+
+impl NeverFailed {
+    /// Whether to wonder at it: less than one chance in a hundred. A healthy check passes ten times
+    /// in a row often enough, so the number of passes alone would ring for nothing.
+    pub fn is_odd(&self) -> bool {
+        self.chance < 0.01
+    }
+}
+
+/// The checks of a ledger that passed ten times or more and never failed, the oddest first. A check
+/// counts as it was typed: that `nice npm test` can fail says nothing about `npm test`.
+pub fn never_failed(ledger: &Ledger, today: NaiveDate) -> Vec<NeverFailed> {
+    let mut checks: BTreeMap<(&str, Vec<String>), (bool, NeverFailed)> = BTreeMap::new();
+    for c in &ledger.claims {
+        let Some(check) = &c.check else { continue };
+        let project = c.tags.iter().find_map(|t| t.strip_prefix("project:"));
+        let project = project.unwrap_or_default();
+        let words = split_command(check).unwrap_or_else(|_| vec![check.clone()]);
+        let (failed, seen) = checks.entry((project, words)).or_insert_with(|| {
+            let none = NeverFailed {
+                check: check.clone(),
+                project: project.to_string(),
+                passes: 0,
+                expected: 0.0,
+                chance: 1.0,
+                ungraded: 0,
+            };
+            (false, none)
+        });
+        let by_machine =
+            c.resolution.as_ref().and_then(|r| r.resolved_by) == Some(ResolvedBy::Auto);
+        match c.outcome().filter(|_| by_machine) {
+            Some(outcome) if outcome.happened() => {
+                let passes = c.first_prob().unwrap_or(0.5);
+                seen.passes += 1;
+                seen.expected += 1.0 - passes;
+                seen.chance *= passes;
+            }
+            Some(_) => *failed = true,
+            None => seen.ungraded += usize::from(c.created_at.date_naive() < today),
+        }
+    }
+    let mut all: Vec<NeverFailed> = checks
+        .into_values()
+        .filter(|(failed, seen)| !failed && seen.passes >= 10)
+        .map(|(_, seen)| seen)
+        .collect();
+    all.sort_by(|a, b| a.chance.total_cmp(&b.chance));
+    all
+}
+
 /// The exit code `ana` itself should return for a child that returned `code`.
 ///
 /// A shell keeps only the low byte, so a code that is a multiple of 256 (Windows can
@@ -498,6 +570,70 @@ mod tests {
             seen.facts.cargo_passed, 3,
             "400 KB of noise lost the result"
         );
+    }
+
+    #[test]
+    fn a_check_that_never_failed_is_counted_as_typed_and_by_machine_grades_alone() {
+        let today = NaiveDate::from_ymd_opt(2026, 5, 3).unwrap();
+        // project, check, probability, day, how it was settled
+        let ledger = |rows: &[(&str, &str, f64, &str, serde_json::Value)]| -> Ledger {
+            let claims: Vec<_> = rows
+                .iter()
+                .enumerate()
+                .map(|(i, (project, check, prob, day, end))| {
+                    let at = format!("2026-05-{day}T00:00:00Z");
+                    let mut c = serde_json::json!({
+                        "id": format!("c{i}"), "statement": "it passes", "created_at": at,
+                        "tags": [project], "kind": "binary", "check": check,
+                        "forecasts": [{"at": at, "prob": prob}]
+                    });
+                    if let Some(by) = end.as_str() {
+                        c["resolution"] =
+                            serde_json::json!({"at": at, "outcome": "true", "resolved_by": by});
+                    }
+                    c
+                })
+                .collect();
+            serde_json::from_value(serde_json::json!({ "claims": claims })).unwrap()
+        };
+        let (auto, open) = (serde_json::json!("auto"), serde_json::Value::Null);
+        let of = |rows: &[_]| -> Vec<(String, String, usize, usize)> {
+            let all = never_failed(&ledger(rows), today).into_iter();
+            all.map(|c| (c.project, c.check, c.passes, c.ungraded))
+                .collect()
+        };
+
+        // One space or two is one check. A wrapper, another project, a grade by hand are not it.
+        let mut rows = vec![("project:shop", "npm test", 0.63, "01", auto.clone()); 9];
+        rows.push(("project:shop", "npm  test", 0.63, "02", auto.clone()));
+        for other in [
+            ("project:shop", "nice npm test", 0.63, "02", auto.clone()),
+            ("project:till", "npm test", 0.63, "02", auto.clone()),
+            (
+                "project:shop",
+                "npm test",
+                0.63,
+                "02",
+                serde_json::json!("human"),
+            ),
+            ("project:shop", "npm test", 0.63, "02", open.clone()),
+            // Logged today, it may be running now.
+            ("project:shop", "npm test", 0.63, "03", open),
+        ] {
+            rows.push(other);
+        }
+        let shop = ("shop".to_string(), "npm test".to_string(), 10, 2);
+        assert_eq!(of(&rows), [shop]);
+        assert_eq!(of(&rows[1..]), [], "nine passes are too few");
+
+        // Ten passes at 63% happen in 1 of 102 records, at 64% in 1 of 87.
+        let odd = |prob| {
+            let row = ("project:shop", "npm test", prob, "01", auto.clone());
+            let all = never_failed(&ledger(&vec![row; 10]), today);
+            assert!((all[0].expected - 10.0 * (1.0 - prob)).abs() < 1e-9);
+            all[0].is_odd()
+        };
+        assert!(odd(0.63) && !odd(0.64));
     }
 
     #[test]

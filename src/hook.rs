@@ -440,6 +440,36 @@ fn first_stop_of_session(session: &str) -> bool {
         .is_ok()
 }
 
+/// What to tell the person about a check of this project that has never failed, where that is odd
+/// ([`crate::check::NeverFailed`]). Once a day each, remembered in a marker file beside the prompt
+/// counters, until it has failed once.
+fn never_failed_here(ledger: &Ledger, slug: &str, today: NaiveDate) -> Option<String> {
+    let odd = crate::check::never_failed(ledger, today)
+        .into_iter()
+        .filter(|c| c.project == slug && c.is_odd())
+        .find(|c| {
+            let name = sanitize(&format!("{} {}", c.check, c.project));
+            let marker = dirs_counters().map(|d| d.join(format!("{name}.never")));
+            let day = today.to_string();
+            marker.is_some_and(|m| {
+                std::fs::read_to_string(&m).ok().as_ref() != Some(&day)
+                    && m.parent()
+                        .is_some_and(|d| std::fs::create_dir_all(d).is_ok())
+                    && std::fs::write(&m, &day).is_ok()
+            })
+        })?;
+    let ungraded = match odd.ungraded {
+        0 => String::new(),
+        n => format!(" {n} more got no grade."),
+    };
+    Some(format!(
+        "the check `{}` has never failed. It passed all {} pinned runs in this project, though the agent's own numbers expected about {:.0} of them to fail.{ungraded} Perhaps it cannot fail: break something on purpose, run it, and see whether it goes red. (Said once a day until it has failed once; `ana where` lists such checks.)",
+        untrusted::line(&odd.check, untrusted::MAX_LINE),
+        odd.passes,
+        odd.expected
+    ))
+}
+
 pub(crate) fn dirs_counters() -> Option<std::path::PathBuf> {
     #[allow(deprecated)]
     std::env::home_dir().map(|h| h.join(".anamnesis").join("counters"))
@@ -1549,19 +1579,21 @@ pub fn run(event: Event, ledger_path: &std::path::Path) -> Result<(), String> {
                 .iter()
                 .filter(|c| crate::evidence::came_due(c, today))
                 .count();
-            if overdue == 0 {
-                return Ok(());
-            }
             let session = input
                 .get("session_id")
                 .and_then(Value::as_str)
                 .unwrap_or("default");
-            if !first_stop_of_session(session) {
+            let mut said = Vec::new();
+            if overdue > 0 && first_stop_of_session(session) {
+                said.push(format!(
+                    "{overdue} prediction(s) are past their due date (their --by, or 1 to 7 days after they were logged, by kind) and ungraded, which leaves the calibration numbers resting on a self-selected sample. Resolve or void them. (Said once per session.)"
+                ));
+            }
+            said.extend(never_failed_here(&ledger, &slug, today));
+            if said.is_empty() {
                 return Ok(());
             }
-            user_message = Some(format!(
-                "anamnesis (ana {VERSION}): {overdue} prediction(s) are past their due date (their --by, or 1 to 7 days after they were logged, by kind) and ungraded, which leaves the calibration numbers resting on a self-selected sample. Resolve or void them. (Said once per session.)"
-            ));
+            user_message = Some(format!("anamnesis (ana {VERSION}): {}", said.join("\n")));
         }
     }
 

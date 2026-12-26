@@ -1268,8 +1268,8 @@ pub fn standing_rule() -> String {
 /// session, and would otherwise pile up forever.
 const STATE_TTL_DAYS: u64 = 14;
 
-/// Delete this tool's own stale per-session files from the counters directory: only the
-/// four kinds it writes, only older than [`STATE_TTL_DAYS`], and never anything else there.
+/// Delete this tool's own stale marker files from the counters directory: only the kinds it
+/// writes, only older than [`STATE_TTL_DAYS`], and never anything else there.
 pub fn prune_state() {
     let Some(dir) = dirs_counters() else { return };
     let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -1282,7 +1282,7 @@ pub fn prune_state() {
         let ours = path
             .extension()
             .and_then(|x| x.to_str())
-            .is_some_and(|x| matches!(x, "count" | "stop" | "pindenied"));
+            .is_some_and(|x| matches!(x, "count" | "stop" | "pindenied" | "never"));
         let stale = e
             .metadata()
             .and_then(|m| m.modified())
