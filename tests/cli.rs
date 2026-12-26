@@ -790,3 +790,51 @@ fn a_checkout_has_unix_line_ends_on_every_system() {
     }
     assert!(read >= 30, "only {read} text files were read");
 }
+
+/// `ana list | head` closes the pipe after ten lines, and `println!` panics when it finds nobody
+/// there. A reader that has read enough is no error. A disk that is full is one.
+#[test]
+fn a_reader_that_stops_early_is_no_error() {
+    let dir = std::env::temp_dir().join(format!("ana_gone_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (data, csv) = (dir.join("ledger.json"), dir.join("in.csv"));
+    // More than a pipe holds, so that some of it is still to be written when the reader has gone.
+    let rows: String = (0..2000).map(|i| format!("claim {i},0.7,yes\n")).collect();
+    std::fs::write(&csv, format!("statement,prob,outcome\n{rows}")).unwrap();
+    let data = data.to_str().unwrap();
+    let (o, e, ok) = ana(data, &["import", csv.to_str().unwrap()]);
+    assert!(ok, "{o}{e}");
+    let (o, _, _) = ana(data, &["list"]);
+    assert!(o.lines().filter(|l| l.contains("claim ")).count() == 2000);
+
+    let start = |args: &[&str], out: Stdio, err: Stdio| {
+        Command::new(env!("CARGO_BIN_EXE_ana"))
+            .arg("--data")
+            .arg(data)
+            .args(args)
+            .stdout(out)
+            .stderr(err)
+            .spawn()
+            .unwrap()
+    };
+    for args in [&["list"][..], &["--json", "list"], &["report"]] {
+        let mut child = start(args, Stdio::piped(), Stdio::piped());
+        drop(child.stdout.take());
+        let out = child.wait_with_output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success() && said.is_empty(), "{args:?}: {said}");
+    }
+    // `2>&1 | head`: an error that nobody hears still ends in status 1, not in a panic's 101.
+    let mut child = start(&["show", "nosuch"], Stdio::piped(), Stdio::piped());
+    drop((child.stdout.take(), child.stderr.take()));
+    assert_eq!(child.wait().unwrap().code(), Some(1));
+
+    if let Ok(full) = std::fs::OpenOptions::new().write(true).open("/dev/full") {
+        let out = start(&["list"], full.into(), Stdio::piped());
+        let out = out.wait_with_output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{said}");
+        assert!(said.starts_with("error: writing the output: "), "{said}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

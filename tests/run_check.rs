@@ -183,6 +183,30 @@ fn the_commands_own_output_still_reaches_the_caller() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// `ana run <id> -- cargo test 2>&1 | head` closes both pipes before the suite is done. The claim
+/// was graded then, but `ana` ended in a panic: status 101, a failure's, for a suite that passed.
+#[test]
+fn a_run_whose_reader_has_gone_ends_as_its_command_did() {
+    let dir = workdir("gone");
+    let ledger = dir.join("l.json");
+    for (code, graded) in [(0, "true"), (3, "false")] {
+        let script = format!("seq 1 30000; seq 1 30000 >&2; exit {code}");
+        let id = add_pinned(&ledger, "it prints a lot", &format!("sh -c '{script}'"));
+        let mut child = Command::new(ANA)
+            .arg("--data")
+            .arg(&ledger)
+            .args(["run", &id, "--", "sh", "-c", &script])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        drop((child.stdout.take(), child.stderr.take()));
+        assert_eq!(child.wait().unwrap().code(), Some(code));
+        assert_eq!(outcome(&ledger, &id).as_deref(), Some(graded));
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// The point of pinning: the command cannot be chosen once the outcome is known. A
 /// different command is refused, and it is not run at all.
 #[test]

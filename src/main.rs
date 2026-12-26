@@ -22,6 +22,33 @@ use anamnesis::scoring::{self, NumericSample};
 use anamnesis::untrusted::printable;
 use anamnesis::{mcp, report, store};
 
+// What everything below prints with. The macros of `std` panic once the reader has gone, as it has
+// after ten lines of `ana list | head`. Here the rest of the text is dropped, and the command ends
+// as it would have. A full disk is still an error.
+macro_rules! print {
+    ($($text:tt)*) => { to_stdout(format_args!($($text)*)) };
+}
+macro_rules! println {
+    ($($text:tt)*) => { to_stdout(format_args!("{}\n", format_args!($($text)*))) };
+}
+macro_rules! eprintln {
+    ($($text:tt)*) => {{
+        use std::io::Write;
+        // Whoever would be told of a failure here is the one who does not listen.
+        let _ = writeln!(std::io::stderr(), $($text)*);
+    }};
+}
+
+fn to_stdout(text: std::fmt::Arguments) {
+    use std::io::{ErrorKind, Write};
+    if let Err(e) = std::io::stdout().write_fmt(text) {
+        if e.kind() != ErrorKind::BrokenPipe {
+            eprintln!("error: writing the output: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
 #[derive(Parser)]
 #[command(
     name = "ana",

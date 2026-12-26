@@ -164,6 +164,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **`ana decide --stake -5` answered PROCEED at any probability**, as if nothing were at stake. The
   command and the MCP tool now refuse a stake or a cost of checking that is below zero or no finite
   number.
+- **`ana list | head` ended in a Rust panic** once the list was longer than a pipe holds, and so did
+  `ana run <id> -- … | head`. The claim was graded all the same, but the exit status was a panic's
+  101 for a suite that had passed. The rest of the text is now dropped without a word, and the
+  command ends as it would have.
 - `ana import` refused a file that a spreadsheet had saved as "CSV UTF-8", for the mark that stands
   before its first letter. `ana list --void` showed the voided claims as open, and its JSON did not
   tell them apart (`void`).
