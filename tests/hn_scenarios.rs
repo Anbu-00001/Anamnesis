@@ -864,8 +864,9 @@ fn a_modern_client_gets_the_fields_its_revision_asks_for() {
     assert_eq!(modern[2]["result"]["isError"], true);
     assert_eq!(hints(&modern[3]), (Some(0), Some("private".into())));
 
-    // A client of an older revision is sent what it was sent before.
-    for r in &ask("")[..3] {
+    // A client of an older revision is sent what it was sent before, also if it names that revision.
+    let named = ask(r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2025-06-18"}"#);
+    for r in ask("")[..3].iter().chain(&named[..3]) {
         assert!(r["result"].is_object(), "{r}");
         assert!(r["result"]["resultType"].is_null(), "{r}");
         assert_eq!(hints(r), (None, None), "{r}");
@@ -947,6 +948,134 @@ fn mcp_call(ledger: &Path, tool: &str, arguments: serde_json::Value) -> (String,
         result["content"][0]["text"].as_str().unwrap().to_string(),
         result["isError"].as_bool().unwrap(),
     )
+}
+
+/// The list of tools offered a `model`, the documents told agents to give it, and nothing read it:
+/// the claim was logged without a word. So every argument on offer is tried here.
+#[test]
+fn every_argument_that_predict_offers_reaches_the_ledger() {
+    let dir = workdir("mcpargs");
+    let ledger = dir.join("ledger.json");
+    let given = serde_json::json!({
+        "statement": "all tests pass", "prob": 0.8, "second_prob": 0.6, "because": "a small change",
+        "reference_class": "runs like this one", "kind": "tests-pass", "project": "toy",
+        "session": "2099-01-01", "model": "opus-x", "who": "somebody", "tags": ["area:core"],
+        "by": "2099-01-02", "stake": 3.0, "check": "cargo test"
+    });
+    let request = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+    let tools = mcp(&ledger, &[request], &[]).remove(0);
+    let predict = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "predict")
+        .unwrap();
+    for name in predict["inputSchema"]["properties"]
+        .as_object()
+        .unwrap()
+        .keys()
+    {
+        let of_the_other_kind = ["interval", "level"].contains(&name.as_str());
+        assert!(
+            given.get(name).is_some() || of_the_other_kind,
+            "{name} is on offer and is not tried here"
+        );
+    }
+    let (said, failed) = mcp_call(&ledger, "predict", given);
+    assert!(!failed, "{said}");
+    let raw = fs::read_to_string(&ledger).unwrap();
+    for part in [
+        "all tests pass",
+        "0.7",
+        "a small change",
+        "runs like this one",
+        "\"kind:tests-pass\"",
+        "\"project:toy\"",
+        "\"session:2099-01-01\"",
+        "\"model:opus-x\"",
+        "\"who:somebody\"",
+        "\"area:core\"",
+        "\"2099-01-02\"",
+        "\"stake\": 3.0",
+        "\"cargo test\"",
+    ] {
+        assert!(raw.contains(part), "{part} did not arrive:\n{raw}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The average of 0.7 and 0.6 is written with 16 digits, and was read back one step beside: the next
+/// save then changed a forecast that is never to change, 43 of the 329 averages of two whole
+/// percents. A level just under 1 was read as 1, and the ledger refused.
+#[test]
+fn a_number_is_read_back_as_it_was_written() {
+    let dir = workdir("roundtrip");
+    let ledger = dir.join("ledger.json");
+    let claims: Vec<serde_json::Value> = (1..100)
+        .flat_map(|a| (1..100).step_by(7).map(move |b| (a, b)))
+        .map(|(a, b)| (f64::from(a) / 100.0 + f64::from(b) / 100.0) / 2.0)
+        .enumerate()
+        .map(|(i, p)| {
+            serde_json::json!({
+                "id": format!("c{i:05}"), "statement": "s", "created_at": "2025-01-01T00:00:00Z",
+                "tags": [], "kind": "binary",
+                "forecasts": [{"at": "2025-01-01T00:00:00Z", "prob": p}]
+            })
+        })
+        .collect();
+    let before = serde_json::to_string_pretty(&serde_json::json!({ "claims": claims })).unwrap();
+    fs::write(&ledger, &before).unwrap();
+    assert!(run(&ledger, &["add", "one more", "--prob", "0.5"]).2);
+    let after = fs::read_to_string(&ledger).unwrap();
+    let chances = |text: &str| -> Vec<String> {
+        let lines = text.lines().filter(|l| l.contains("\"prob\""));
+        lines.map(|l| l.trim().to_string()).collect()
+    };
+    assert_eq!(chances(&after)[..claims.len()], chances(&before)[..]);
+
+    let level = [
+        "add",
+        "x",
+        "--interval",
+        "1..5",
+        "--level",
+        "0.9999999999999999",
+    ];
+    assert!(run(&ledger, &level).2);
+    let (listed, e, ok) = run(&ledger, &["list"]);
+    assert!(ok && listed.contains("one more"), "{e}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A stake below zero counted as nothing at stake, and with nothing at stake the answer is always
+/// PROCEED.
+#[test]
+fn the_decision_gate_refuses_a_stake_that_is_none() {
+    let dir = workdir("stake");
+    let ledger = dir.join("ledger.json");
+    for (switch, key, value) in [
+        ("--stake", "stake", "-5"),
+        ("--stake", "stake", "nan"),
+        ("--verify-cost", "verify_cost", "-1"),
+        ("--verify-cost", "verify_cost", "inf"),
+    ] {
+        let typed = format!("{switch}={value}");
+        let (o, e, ok) = run(&ledger, &["decide", "--prob", "0.3", &typed]);
+        assert!(
+            !ok && e.contains("must be a finite number"),
+            "{typed}: {o}{e}"
+        );
+        if let Ok(value) = value.parse::<i32>() {
+            let mut call = serde_json::json!({ "prob": 0.3 });
+            call[key] = value.into();
+            let (said, failed) = mcp_call(&ledger, "decide", call);
+            assert!(failed && said.contains("must be a finite number"), "{said}");
+        }
+    }
+    // With truly nothing at stake there is nothing to check first.
+    let (o, _, ok) = run(&ledger, &["decide", "--prob", "0.3", "--stake", "0"]);
+    assert!(ok && o.contains("PROCEED"), "{o}");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// `update` took a level of 0, which `predict` refuses, and wrote it. From then on neither the

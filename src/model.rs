@@ -634,6 +634,21 @@ mod tests {
     }
 
     #[test]
+    fn an_outcome_is_one_of_ten_words() {
+        for (words, outcome) in [
+            ("true yes y t 1 TRUE Yes", Some(Outcome::True)),
+            ("false no n f 0 FALSE No", Some(Outcome::False)),
+            ("maybe tru 2 - yes!", None),
+        ] {
+            for word in words.split(' ') {
+                assert_eq!(Outcome::from_word(word), outcome, "{word}");
+                assert_eq!(Outcome::from_word(&format!(" {word}\t")), outcome, "{word}");
+            }
+        }
+        assert_eq!(Outcome::from_word(""), None);
+    }
+
+    #[test]
     fn sample_only_when_resolved_binary() {
         assert!(claim("a", &[0.7], None).sample().is_none());
         let s = claim("b", &[0.7], Some(Outcome::True)).sample().unwrap();

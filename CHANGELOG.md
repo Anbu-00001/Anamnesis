@@ -148,6 +148,18 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   a record that was far off, "trust the bold ones" under OVERCONFIDENT, "not by more than luck could
   manage" where nothing had been shown of luck, "Based on 0 resolved" of a record of number ranges,
   and "That's sharp." of a single call.
+- **The MCP `predict` offered a `model` and dropped it.** The claim was logged without a word of it.
+  It is kept as a `model:` tag now, as `session` and `project` are.
+- **A forecast could change in its last digit when the ledger was next saved.** Of the 329 averages of
+  two whole percents that `--second-prob` can store, 43 were read back one step beside what was
+  written. A level of 0.9999999999999999 came back as 1, and the ledger was refused. Numbers are now
+  read back as they were written.
+- **`ana decide --stake -5` answered PROCEED at any probability**, as if nothing were at stake. The
+  command and the MCP tool now refuse a stake or a cost of checking that is below zero or no finite
+  number.
+- `ana import` refused a file that a spreadsheet had saved as "CSV UTF-8", for the mark that stands
+  before its first letter. `ana list --void` showed the voided claims as open, and its JSON did not
+  tell them apart (`void`).
 - **`--interval 120 180` was refused**, though the README showed it so, and more than a third of
   the intervals agents typed had that form. `ana add` and `ana update` now read two numbers as
   `120..180`. A range that begins below zero (`-5..5`), and `ana resolve <id> --value -3`, no

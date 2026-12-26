@@ -175,7 +175,7 @@ pub fn serve(ledger: PathBuf) -> io::Result<()> {
             "tools/call" => tools_call(&req, id, &ledger, who.as_deref()),
             other => rpc_error(id, -32601, &format!("method not found: {other}")),
         };
-        if meta_protocol_version(&req).is_some() {
+        if meta_protocol_version(&req) == Some(MODERN_VERSION) {
             if let Some(result) = resp.get_mut("result") {
                 modern_fields(method, result);
             }
@@ -376,6 +376,13 @@ fn tool_predict(args: &Value, ledger: &Path, who: Option<&str>) -> ToolResult {
     {
         tags.push(format!("session:{s}"));
     }
+    if let Some(m) = args
+        .get("model")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        tags.push(format!("model:{m}"));
+    }
     if let Some(extra) = args.get("tags").and_then(Value::as_array) {
         tags.extend(extra.iter().filter_map(Value::as_str).map(String::from));
     }
@@ -392,9 +399,7 @@ fn tool_predict(args: &Value, ledger: &Path, who: Option<&str>) -> ToolResult {
         crate::evidence::check_deadline(d, now.date_naive()).map_err(|e| format!("`by` {e}"))?;
     }
     let stake = args.get("stake").and_then(Value::as_f64).unwrap_or(1.0);
-    if !(stake.is_finite() && stake >= 0.0) {
-        return Err(format!("stake must be a finite number ≥ 0, got {stake}"));
-    }
+    let stake = scoring::check_cost("stake", stake)?;
     let check = match args.get("check").and_then(Value::as_str) {
         Some(c) => Some(crate::check::pin(c)?),
         None => None,
@@ -828,10 +833,12 @@ fn tool_decide(args: &Value, ledger: &Path) -> ToolResult {
         return Err(format!("prob must be between 0 and 1, got {p}"));
     }
     let stake = args.get("stake").and_then(Value::as_f64).unwrap_or(1.0);
+    let stake = scoring::check_cost("stake", stake)?;
     let verify_cost = args
         .get("verify_cost")
         .and_then(Value::as_f64)
         .unwrap_or(0.2);
+    let verify_cost = scoring::check_cost("verify_cost", verify_cost)?;
     let tag = args
         .get("tag")
         .and_then(Value::as_str)

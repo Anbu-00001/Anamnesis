@@ -674,6 +674,43 @@ fn the_data_format_example_loads() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A spreadsheet saves "CSV UTF-8" with a mark before the first letter, which was read as part of the
+/// first column's name: the file was refused for want of the `statement` that stood there.
+#[test]
+fn a_table_saved_by_a_spreadsheet_is_imported() {
+    let dir = std::env::temp_dir().join(format!("ana_bom_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (ledger, csv) = (dir.join("l.json"), dir.join("in.csv"));
+    let (ledger, csv) = (ledger.to_str().unwrap(), csv.to_str().unwrap());
+    let table = "\u{feff}Statement,Prob,Outcome\r\nrain,0.7, TRUE \r\nsnow,0.2,f\r\n";
+    std::fs::write(csv, table).unwrap();
+    let (o, e, ok) = ana(ledger, &["import", csv]);
+    assert!(ok && o.contains("imported 2"), "{o}{e}");
+    let (o, _, _) = ana(ledger, &["list"]);
+    assert!(o.contains("✓ true") && o.contains("✗ false"), "{o}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `ana list --void` showed each claim that was taken back as "○ open".
+#[test]
+fn a_voided_claim_is_listed_as_void() {
+    let dir = std::env::temp_dir().join(format!("ana_void_list_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let ledger = dir.join("l.json");
+    let ledger = ledger.to_str().unwrap();
+    let (o, _, _) = ana(ledger, &["add", "nobody asks any more", "--prob", "0.5"]);
+    let id = extract_id(&o);
+    assert!(ana(ledger, &["void", &id, "--reason", "dropped"]).2);
+    let (o, _, _) = ana(ledger, &["list", "--void"]);
+    assert!(o.contains("void") && !o.contains("open"), "{o}");
+    let (o, _, _) = ana(ledger, &["--json", "list", "--void"]);
+    let listed: serde_json::Value = serde_json::from_str(&o).unwrap();
+    assert_eq!(listed[0]["void"], true, "{o}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A row that cannot be read is left out and named by its line. An outcome in no word we know must
 /// not come in as an open claim, let alone as a no.
 #[test]

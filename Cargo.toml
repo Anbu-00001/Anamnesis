@@ -57,7 +57,8 @@ path = "examples/audit.rs"
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# A forecast is never to change, so a number has to be read back as it was written.
+serde_json = { version = "1", features = ["float_roundtrip"] }
 chrono = { version = "0.4", features = ["serde", "clock"] }
 
 [profile.release]

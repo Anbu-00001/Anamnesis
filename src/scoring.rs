@@ -885,6 +885,16 @@ pub struct Decision {
 /// succeed, so replanning beats verifying. Parameter-free by design.
 const ABSTAIN_BELOW: f64 = 0.5;
 
+/// A stake, or the cost of a check: a finite number, zero or more. Below zero it would count as
+/// nothing at stake, and with nothing at stake the gate says proceed at any probability.
+pub fn check_cost(name: &str, x: f64) -> Result<f64, String> {
+    if x.is_finite() && x >= 0.0 {
+        Ok(x)
+    } else {
+        Err(format!("{name} must be a finite number ≥ 0, got {x}"))
+    }
+}
+
 /// **Decision gate** — turn a stated probability into an action under stakes.
 ///
 /// This is the step the calibration literature finds agents skip: they can *state*

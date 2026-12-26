@@ -793,7 +793,9 @@ fn cmd_import(
 ) -> Result<(), String> {
     let text =
         std::fs::read_to_string(file).map_err(|e| format!("reading {}: {e}", file.display()))?;
+    // A spreadsheet's "CSV UTF-8" opens with a byte-order mark, which is no part of a name.
     let mut rows = text
+        .trim_start_matches('\u{feff}')
         .lines()
         .enumerate()
         .filter(|(_, l)| !l.trim().is_empty());
@@ -1177,10 +1179,7 @@ fn run(cli: Cli) -> Result<(), String> {
             if statement.is_empty() {
                 return Err("statement must not be empty".into());
             }
-            let stake = *stake;
-            if !(stake.is_finite() && stake >= 0.0) {
-                return Err(format!("stake must be a finite number ≥ 0, got {stake}"));
-            }
+            let stake = scoring::check_cost("stake", *stake)?;
             let resolve_by = by.as_deref().map(parse_date).transpose()?;
             let now = Utc::now();
             if let Some(d) = resolve_by {
@@ -1632,6 +1631,7 @@ fn run(cli: Cli) -> Result<(), String> {
                             "tags": c.tags,
                             "resolve_by": c.resolve_by,
                             "resolved": c.is_resolved(),
+                            "void": c.is_void(),
                             "outcome": c.outcome().map(|o| o.happened()),
                             "value": c.value(),
                         })
@@ -1652,6 +1652,7 @@ fn run(cli: Cli) -> Result<(), String> {
                         .unwrap_or_else(|| "  ?".into()),
                 };
                 let status = match c.kind {
+                    _ if c.is_void() => "– void".to_string(),
                     ClaimKind::Binary => match c.outcome() {
                         Some(Outcome::True) => "✓ true".to_string(),
                         Some(Outcome::False) => "✗ false".to_string(),
@@ -1843,6 +1844,8 @@ fn run(cli: Cli) -> Result<(), String> {
             if !(0.0..=1.0).contains(&p) {
                 return Err(format!("prob must be between 0 and 1, got {p}"));
             }
+            scoring::check_cost("stake", *stake)?;
+            scoring::check_cost("verify cost", *verify_cost)?;
             // Correct the number through the earned map (if any), then threshold by
             // the stakes — the same evidence gate as the report and the MCP tools.
             let (recal, earned, n, e) =
