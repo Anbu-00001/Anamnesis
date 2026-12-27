@@ -29,7 +29,6 @@ say how a run ended.
   typed again on the same day; a program that cannot be started leaves none. In a shell of Claude Code
   the claim goes to the agent's ledger, where the hooks look, unless `--data` or `ANAMNESIS_DATA` names
   another.
-
 - **You are told of a check that has never failed.** A check that cannot fail looks like one that
   never had to, and a score rests on both alike. Where a pinned check has passed ten times or more
   and never failed, and the agent's own numbers gave that less than one chance in a hundred, the
@@ -44,7 +43,6 @@ say how a run ended.
   the output of cargo, pytest, unittest, go, node, vitest, jest, mocha, dart, flutter, gradle and
   ctest, and for a check of your own from lines like `FAIL the login page`. They stay in the
   ledger: no log and no anonymous export has them.
-
 - **`--fails`, for a run that should fail.** "Without the fix the new test fails" could only be
   pinned upside down, as a claim that the tests pass, and was then graded backwards or thrown away.
   With `ana add "..." --prob 0.95 --fails --check "npm test"` it comes TRUE if a test is seen to
@@ -258,11 +256,10 @@ say how a run ended.
   in the outcome log, and the reminder to pin a run did not see them. Neither did mocha's. The
   log's `repo` was empty after `cd ..`, and named the wrong one after `cd ~/other` and `cd $DIR`. The
   first two are followed now, and the third leaves it empty.
-- The two reports read that outcome. `crossover_report.py` and `audit_report.py` take a run's
-  end from `graded`, else from `seen`, and leave out an `ana run` of something that is no known
-  test runner, since run bare it leaves no line. The first opens with how many runs the log can
-  say the end of, in capitals when that is under half in either arm (MEASUREMENT.md, notes of
-  2026-12-25).
+- The two reports on the trial and the audit, `crossover_report.py` and `audit_report.py`, now take a
+  run's end from `graded`, else from `seen`. They leave out an `ana run` of something that is no known
+  test runner, since run bare it leaves no line. The first opens with how many runs the log can say
+  the end of, in capitals when that is under half in either arm (MEASUREMENT.md, notes of 2026-12-25).
 - The `shell_edit` line in `outcomes.jsonl` fired on a substring floor that counted every
   read-only `python3 - <<EOF` and every write to `/tmp`: 1,581 shell edits beside 300 tool
   edits on one machine. It now fires on the files a command writes (`surface::shell_writes`,

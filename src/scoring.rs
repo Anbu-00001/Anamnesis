@@ -544,7 +544,7 @@ const EPROCESS_LAMBDAS: [f64; 10] = [-0.9, -0.7, -0.5, -0.3, -0.1, 0.1, 0.3, 0.5
 /// Under calibration each outcome behaves like a draw with the stated
 /// probability, so `E[yᵢ − pᵢ | past] = 0` and, for each betting fraction λ, the
 /// wealth `∏ᵢ (1 + λ(yᵢ − pᵢ))` is a non-negative martingale starting at `1`.
-/// This returns the mean wealth over [`EPROCESS_LAMBDAS`], itself a valid
+/// This returns the mean wealth over `EPROCESS_LAMBDAS`, itself a valid
 /// e-process. By Ville's inequality the value exceeds `1/α` with probability at
 /// most `α` *under the null at any stopping time* — so, unlike a fixed-n test
 /// (Spiegelhalter's Z, a t-test), it stays valid even though you peek at it every
@@ -1340,7 +1340,7 @@ fn bet_extremity_scaled(p: f64) -> f64 {
 /// strategy cannot see.
 const STRATEGIES: [fn(f64) -> f64; 3] = [bet_bias, bet_extremity, bet_extremity_scaled];
 
-/// Natural log of the mixture e-process over [`STRATEGIES`] × [`EPROCESS_LAMBDAS`].
+/// Natural log of the mixture e-process over `STRATEGIES` × `EPROCESS_LAMBDAS`.
 ///
 /// Computed in log space because real miscalibration produces e-values with
 /// dozens of digits, which overflow `f64` long before they stop being

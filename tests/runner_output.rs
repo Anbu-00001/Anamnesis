@@ -90,8 +90,8 @@ const MISREAD: [&str; 9] = [
     "go-bench-no-benchmarks",
     // `BUILD FAILED`, before any test: a library could not be fetched.
     "gradle-library-not-there",
-    // Something outside killed the test, and its runner counts that as one that failed. Not one
-    // of the 7,464 recorded commands with a test run in them met this.
+    // Something outside killed the test, and its runner counts that as one that failed. No recorded
+    // command with a test run in it met this.
     "ctest-test-killed",
     "go-test-killed",
     "jest-worker-killed",

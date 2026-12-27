@@ -1203,7 +1203,7 @@ fn judge(runner: Runner, lets_off: bool, code: i64, facts: &RunFacts) -> RunJudg
 /// no test ran (unittest exits 5 with `NO TESTS RAN`), or one that never started
 /// (`No module named pytest`, `command not found`). An audit of 0.5.0 found each of
 /// those graded FALSE, a failure that did not happen. Nor does it grade a script that hides how
-/// the test run in it ended ([`crate::check::hidden_by`]).
+/// the test run in it ended (`check::hidden_by`).
 pub fn judge_run(argv: &[String], code: i64, facts: &RunFacts) -> RunJudgement {
     // `nice cargo test nosuch` is `cargo test nosuch`, and gets no better grade for it.
     let words = crate::check::effective(argv);

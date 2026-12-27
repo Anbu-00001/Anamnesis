@@ -1358,7 +1358,7 @@ pub fn standing_rule() -> String {
 const STATE_TTL_DAYS: u64 = 14;
 
 /// Delete this tool's own stale marker files from the counters directory: only the kinds it
-/// writes, only older than [`STATE_TTL_DAYS`], and never anything else there.
+/// writes, only older than `STATE_TTL_DAYS`, and never anything else there.
 pub fn prune_state() {
     let Some(dir) = dirs_counters() else { return };
     let Ok(entries) = std::fs::read_dir(&dir) else {

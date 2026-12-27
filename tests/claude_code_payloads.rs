@@ -946,9 +946,8 @@ fn a_background_run_is_not_graded() {
 
 /// Nobody asked for these. Claude Code moves a command to the background when it outlasts its time
 /// limit, and when a message arrives for the agent meanwhile, and the call returns as a success with
-/// what was printed so far. The fields are those that versions 2.1.234 to 2.1.358 recorded for 98
-/// such commands, 50 of them test runs; the output is a toy crate's, whose second test file was
-/// still running and then failed.
+/// what was printed so far. The fields are those that versions 2.1.234 to 2.1.358 recorded for such
+/// commands; the output is a toy crate's, whose second test file was still running and then failed.
 #[test]
 fn a_run_moved_to_the_background_is_not_graded() {
     let so_far = "running 1 test\ntest adds ... ok\n\ntest result: ok. 1 passed; 0 failed; \

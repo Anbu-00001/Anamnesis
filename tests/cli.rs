@@ -386,9 +386,8 @@ fn add_resolve_tagged(data: &str, prob: &str, outcome: &str, tags: &str) {
     assert!(ok, "resolve({id},{outcome}) failed: {o}{e}");
 }
 
-/// Add an 80% interval and resolve it to a value that falls outside — a miss.
-/// `--interval 120 180` was more than a third of the intervals agents typed, and each was refused.
-/// So was every range that begins below zero, and an answer below zero.
+/// Agents often type `--interval 120 180`, and each was refused. So was every range that begins
+/// below zero, and an answer below zero.
 #[test]
 fn an_interval_may_be_two_numbers_and_begin_below_zero() {
     let dir = std::env::temp_dir().join(format!("ana_two_numbers_{}", std::process::id()));
@@ -449,6 +448,7 @@ fn an_interval_may_be_two_numbers_and_begin_below_zero() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Add an 80% interval and resolve it to a value that falls outside — a miss.
 fn add_miss_interval(data: &str, interval: &str, value: &str) {
     let (o, _, ok) = ana(data, &["add", "canned interval", "--interval", interval]);
     assert!(ok, "interval add failed: {o}");

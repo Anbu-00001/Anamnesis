@@ -370,9 +370,9 @@ impl From<OutcomeArg> for Outcome {
     }
 }
 
-/// The words typed, with `--interval 120 180` as `--interval 120..180`. More than a third of the
-/// intervals agents typed were two numbers, and each was refused. They are joined here because a
-/// switch that may take two values would take the claim's text for the second. What follows `--`
+/// The words typed, with `--interval 120 180` as `--interval 120..180`. Agents often type two
+/// numbers, and each such interval was refused. They are joined here because a switch that may take
+/// two values would take the claim's text for the second. What follows `--`
 /// is the command of `ana run`, and is left as it is.
 fn join_interval(mut words: Vec<OsString>) -> Vec<OsString> {
     let number = |w: &OsString| w.to_str().is_some_and(|w| w.parse::<f64>().is_ok());

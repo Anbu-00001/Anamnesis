@@ -781,7 +781,7 @@ pub struct ResolutionDiscipline {
     /// missing-not-at-random diagnostic, an effect size. `None` below two per side.
     pub boldness_asmd: Option<f64>,
     /// Whether that gap is worth telling: above 0.1, and above what a chance split of so many calls
-    /// shows ([`SELECTION_ASMD_FLAG`]).
+    /// shows (`SELECTION_ASMD_FLAG`).
     pub boldness_differs: bool,
 }
 

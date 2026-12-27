@@ -491,8 +491,8 @@ fn a_grandchild_holding_the_pipes_does_not_hang_ana_run() {
 }
 
 /// `ana run` starts a program with no shell in between, and the shell that starts `ana run` takes
-/// `&&` and `2>&1` for itself. So the pinned words never arrive: of the ten such checks in one
-/// record of 2,762, nine were voided and one was graded on its first half.
+/// `&&` and `2>&1` for itself. So the pinned words never arrive, and such a check was voided or
+/// graded on its first half.
 #[test]
 fn a_check_that_only_a_shell_could_run_is_refused_with_the_way_to_write_it() {
     let dir = workdir("shellwords");
@@ -558,7 +558,7 @@ fn a_check_that_only_a_shell_could_run_is_refused_with_the_way_to_write_it() {
         assert!(!added && err.contains(script), "{word}: {err}");
     }
     // In quotes, or inside a word, they are the program's own. A pattern stands as it is where no
-    // file matches it, and 77 checks of that record held one.
+    // file matches it, and agents do pin such checks.
     for check in [
         "env CI=1 npm test",
         "make CI=1 test",

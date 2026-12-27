@@ -116,7 +116,7 @@ not the same as knowing how sure to be (calibration).** The report shows both.
   another runner goes in with a captured run and its names read by hand (`failed` in the fixture).
 - [src/seen.rs](src/seen.rs) — how a run ended by the runner's own closing line. The outcome log
   takes it as it is (`seen`, `seen_by`): agents pipe or chain nearly every run, so the exit status
-  a grade needs is hidden, and before this the log could say how none of 4,366 replayed runs had
+  a grade needs is hidden, and before this the log could say of not one replayed run how it had
   ended. The grader never takes it alone. `hook::judge` holds it against the exit status
   (`Reader::ended`), to tell a failed test from a runner that merely stopped, and a pass from a
   run of nothing. Only a line that closes a run counts: `FAILED x::y` has no counterpart when x

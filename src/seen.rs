@@ -3,8 +3,8 @@
 //! A grade needs an exit status that nothing could have swallowed, so the grader refuses a run
 //! that is piped or chained, and a run through `ana run` settles its own claim. Agents write
 //! nearly every run one of those ways: replayed over months of real calls, the log's `graded`
-//! field said pass or fail for none of 4,366 runs. The weekly trial (MEASUREMENT.md, addendum
-//! 4) needs to know how a run ended, whichever way it was typed.
+//! field said pass or fail for not one run. The weekly trial (MEASUREMENT.md, addendum 4) needs
+//! to know how a run ended, whichever way it was typed.
 //!
 //! So this reads the line a runner prints when it is done (`test result: ok. 12 passed`,
 //! `1 failed, 3 passed in 0.12s`), and reads it the same way for a bare run, a piped one and
@@ -18,7 +18,7 @@
 //!
 //! It is weaker evidence than an exit status, since a program can print any line it likes, so
 //! it settles no claim by itself. The grader holds the same lines against the exit status it
-//! has ([`Reader::ended`]): they say whether a runner that stopped with 1 had a test fail, and
+//! has (`Reader::ended`): they say whether a runner that stopped with 1 had a test fail, and
 //! whether one that ended with 0 tested anything. The formats are the runners' own, each
 //! captured from a toy project (`tests/fixtures/runner_output.json`).
 

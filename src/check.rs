@@ -247,7 +247,7 @@ pub fn pin(raw: &str) -> Result<String, String> {
     pin_up_to(raw, MAX_CHECK)
 }
 
-/// [`pin`] for a command that a shell has already taken apart.
+/// [`pin()`] for a command that a shell has already taken apart.
 pub fn pin_words(words: &[String]) -> Result<String, String> {
     pin_up_to(&quoted(words), MAX_WORDS)
 }
