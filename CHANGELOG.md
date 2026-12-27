@@ -47,19 +47,19 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - **The outcome log could not say how real test runs ended.** `graded` in `outcomes.jsonl` needs
   an exit status that nothing could have swallowed. Agents pipe or chain nearly every run, or
-  send it through `ana run`, so over 4,366 recorded runs it was `pass` or `fail` for none, and
-  the weekly trial (MEASUREMENT.md, addendum 4) would have ended without an outcome. Run lines
-  (now `v: 3`) also carry `seen`, which is `pass`, `fail` or `unknown` by the line the runner
+  send it through `ana run`, so it was `pass` or `fail` for not one of the recorded runs, and the
+  weekly trial (MEASUREMENT.md, addendum 4) would have ended without an outcome. Run lines (now
+  `v: 3`) also carry `seen`, which is `pass`, `fail` or `unknown` by the line the runner
   prints when it is done, and `seen_by`, what that rests on. It is read the same way for a bare
   run, a piped one and one through `ana run`, and it never settles a claim. The formats are
   checked against 381 captured runs of cargo, pytest, unittest, node, npm, vitest, jest, mocha,
   go, make, ctest, dart, flutter and gradle (`src/seen.rs`, `tests/runner_output.rs`).
-  Against 120 recorded runs set aside for the check, none of its 88 answers was wrong. The rest
-  it calls `unknown`, and in piped bare runs those are mostly failures looked at in detail, so a
-  share of failures over all runs is too low (MEASUREMENT.md, note of 2026-12-25).
+  On recorded runs that were set aside for the check it gave no wrong answer. Where it cannot tell it
+  says `unknown`, and in piped bare runs those are mostly failures looked at in detail, so a share of
+  failures over all runs is too low (MEASUREMENT.md, note of 2026-12-25, which has the counts).
 - **A run held in a variable was logged without its runner, or not at all.** `C="pytest -q"; ana
-  run $ID -- $C` was an `ana run` of something unknown, which the trial leaves out, and so were
-  one in eight of the test runs through `ana run`. `C="env A=1 python -m pytest"` by itself
+  run $ID -- $C` was an `ana run` of something unknown, which the trial leaves out, and agents type
+  their runs that way often enough to matter. `C="env A=1 python -m pytest"` by itself
   counted as a bare run, and `RUSTFLAGS="-D warnings" cargo test` as none. The hooks now fill in
   the variables a command sets itself, and read past the switches in `bash -o pipefail -c "..."`.
   The reminder to pin a run sees the same runs, so it can now stop a bare `$C`.
@@ -212,8 +212,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - `ana import` refused a file that a spreadsheet had saved as "CSV UTF-8", for the mark that stands
   before its first letter. `ana list --void` showed the voided claims as open, and its JSON did not
   tell them apart (`void`).
-- **`--interval 120 180` was refused**, though the README showed it so, and more than a third of
-  the intervals agents typed had that form. `ana add` and `ana update` now read two numbers as
+- **`--interval 120 180` was refused**, though the README showed it so and agents often typed it that
+  way. `ana add` and `ana update` now read two numbers as
   `120..180`. A range that begins below zero (`-5..5`), and `ana resolve <id> --value -3`, no
   longer need an `=`. The plugin's `/predict` passes on `--stake`, `--by` and `--check`, which it
   offered and then left out of its steps.
