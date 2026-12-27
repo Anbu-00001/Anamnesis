@@ -65,6 +65,7 @@ binary too: the plugin's hooks run whichever `ana` is newest, and check `ana --v
   [#10997](https://github.com/anthropics/claude-code/issues/10997)). If the
   calibration banner doesn't appear, register the hook directly in your
   `settings.json` (see `hooks/hooks.json`) as a fallback, or just run `/calibration`.
-- The hooks are **fail-open and silent** when the ledger is empty, the engine is
-  missing, or there are too few graded predictions (the verdict needs 20) to say
-  anything trustworthy — installed-but-unused is invisible.
+- The hooks are **fail-open**, and silent when the ledger is empty or the engine is
+  missing: installed-but-unused is invisible. Below 20 graded yes/no predictions they give
+  no verdict on your confidence, though they do name claims that are due and number ranges
+  that are proven off.

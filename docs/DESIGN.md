@@ -36,7 +36,7 @@ ana report   Brier, calibration, discrimination  is it real, and the correction
 ana decide   proceed / verify / abstain          corrected by your track record
 ```
 
-Everything is append-only and timestamped, so the record of what you believed,
+Everything is kept and timestamped, so the record of what you believed,
 and how sure you were, survives your own hindsight. The headline score grades the
 **first** forecast on each claim, which is what makes `update` safe to use freely:
 revising is read as learning something, never as having been right all along.

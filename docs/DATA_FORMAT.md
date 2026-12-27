@@ -27,15 +27,22 @@ one tool can read.
 boolean and `1`/`0` are accepted too. The example above is loaded by the test suite
 (`the_data_format_example_loads`), so it cannot drift from what the tool reads again.
 
-A claim is a **palimpsest**: every revision is *appended*, never overwritten. Writes are atomic (temp file + rename), so a crash mid-save never corrupts the record.
+A claim about a number has `"kind": "numeric"`; one without `kind` is `"binary"`. Its forecasts hold
+`"interval": {"low": 3.0, "high": 9.0, "level": 0.8}` in place of `prob`, a range and how sure you are
+that the number falls into it, and its resolution holds a `value` in place of the `outcome`.
+
+A claim is a **palimpsest**: a revised forecast is *appended*, never overwritten, and a corrected
+statement or tag leaves the old one in `amendments`. Writes are atomic (temp file + rename), so a crash
+mid-save never corrupts the record. Beside `ledger.json` lie `ledger.json.bak`, the file as it was
+before the last save, and `ledger.json.lock`, which is empty.
 
 ## Fields added since 0.3.0
 
 All of them are `#[serde(default)]` and are not written when absent, so a ledger
 written by an older version stays byte-identical through a load/save round trip.
-That is guarded by `a_v0_3_0_ledger_still_loads_and_reports` in
-[`tests/hn_scenarios.rs`](../tests/hn_scenarios.rs), against a real 0.3.0 file in
-[`tests/fixtures/`](../tests/fixtures/).
+That is guarded by `a_ledger_of_an_older_version_keeps_its_bytes` in
+[`tests/hn_scenarios.rs`](../tests/hn_scenarios.rs), with one file that 0.3.0 wrote and one that
+0.6.1 wrote in [`tests/fixtures/`](../tests/fixtures/).
 
 | field | meaning |
 |---|---|
@@ -43,10 +50,10 @@ That is guarded by `a_v0_3_0_ledger_still_loads_and_reports` in
 | `check_fails` | The same for a claim that the command will fail (`--fails`). It has a field of its own because a version before 0.7.0 would grade the claim backwards; so it finds no check and refuses. Where a claim has both, `check` holds. |
 | `failed_tests` | `{names, more}`: what failed in the run that graded the claim, by the first three names its output gave, and how many there were beside them. Absent where nothing failed or nothing was named. |
 | `void` | `{at, reason}` — the question was annulled. Kept in history, excluded from every score. A resolved claim cannot be voided. Every void counts, whenever it was made: past one in ten of the settled claims (due, resolved or voided), and at least three, the verdict is withheld. |
-| `amendments` | `[{at, old_statement, new_statement, old_tags, new_tags}]` — corrections to wording or tags, pre-resolution only. |
-| `resolution.resolved_by` | `self` (default, not written), `auto` (graded from an observed fact, e.g. a test run's exit status) or `human`. |
+| `amendments` | `[{at, old_statement, new_statement, old_tags, new_tags}]` — corrections to wording or tags, pre-resolution only. Each names only what it changed. |
+| `resolution.resolved_by` | `self` (default, not written), `auto` (graded from an observed fact, e.g. a test run's exit status) or `human` (graded by someone other than the forecaster; no command of this version writes it). |
 | `stake` | how much the call matters; `1.0` by default and not written when default. |
-| `horizon_days` | how many days after creation the claim becomes answerable when it has no `resolve_by`. Set at creation from the `kind:` tag (default 7; `tests-pass`/`bug-hypothesis`/`measurement` 1; `estimate`/`approach`/`compat`/`refactor` 3). Stored rather than computed at read time so the evidence order is auditable from the file and cannot shift when a default changes. Absent ⇒ the current default. |
+| `horizon_days` | how many days after creation the claim becomes answerable when it has no `resolve_by`. Set at creation from the `kind:` tag (default 7; `tests-pass`/`tests-fail`/`bug-hypothesis`/`measurement` 1; `estimate`/`approach`/`compat`/`refactor` 3). Stored rather than computed at read time so the evidence order is auditable from the file and cannot shift when a default changes. Absent ⇒ the current default. |
 
 ## What is immutable
 
@@ -58,14 +65,15 @@ once you know how it turned out.
 
 ## Ids
 
-A claim's id is letters, digits, `.`, `_` and `-`, up to 64 characters. Generated ids are
+A claim's id is ASCII letters, digits, `.`, `_` and `-`, up to 64 characters. Generated ids are
 six hex digits. A ledger holding any other id is refused at load, because every message the
-tool prints names a claim by it.
+tool prints names a claim by it. So is one with a number that cannot be scored: a probability
+outside 0 to 1, a range whose `low` is above its `high`, or a `level` that is not between 0 and 1.
 
 ## Fields this version does not know
 
 A claim logged from inside Claude Code also carries `origin`: `session` (the session id), `repo`
-(the repository's folder name) and `client` (the Claude Code version string). It is there so the
+(the repository's folder name in lower case) and `client` (the Claude Code version string). It is there so the
 agent's record can be read per session. Nothing renders it, and outside Claude Code it is not
 written. If you share a ledger file, this travels with it.
 

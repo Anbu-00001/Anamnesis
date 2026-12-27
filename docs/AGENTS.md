@@ -58,12 +58,12 @@ an agent ship in this repo:
 Hooks, MCP tools and the command line all reach the same binary. Hooks fire on the session
 lifecycle, MCP tools are called deliberately by the agent, and all of them read and write one
 local JSON file; the current verdict is fed back into the session context so the next
-estimate is made in light of the last hundred. Nothing leaves the machine.
+estimate is made in the light of the record so far. Nothing leaves the machine.
 
 ```mermaid
 flowchart LR
     accTitle: How Anamnesis attaches to a Claude Code session
-    accDescr: Four lifecycle hooks and nine MCP tools all invoke the same ana binary. It reads and writes one local append-only JSON ledger and returns the current calibration verdict into the session context. No network is involved.
+    accDescr: Four lifecycle hooks and nine MCP tools all invoke the same ana binary. It reads and writes one local JSON ledger and returns the current calibration verdict into the session context. No network is involved.
 
     subgraph S["Claude Code session"]
         H1["SessionStart hook<br/>says what is most off in the record,<br/>and what is due here"]
@@ -77,7 +77,7 @@ flowchart LR
     T --> ANA
     H3 --> ANA
     H4 --> ANA
-    ANA --> L[("~/.anamnesis/agent.json<br/>append-only · local · no network")]
+    ANA --> L[("~/.anamnesis/agent.json<br/>one JSON file · local · no network")]
     L --> ANA
     ANA --> V["verdict written back<br/>into the session context"]
     V --> S
@@ -92,7 +92,7 @@ corrected by your own track record, then thresholded by what is at stake. The
 mechanism, including what happens when the correction collapses, is in
 [docs/METHODS.md](METHODS.md#5-the-decision-gate).
 
-The bar **climbs with the stakes**: an ordinary call needs ≥ 80% to proceed; an irreversible one (`--stake 5`) needs ~96% — below that, the gate sends you to verify instead of letting you act on a hunch.
+The bar **climbs with the stakes**: an ordinary call needs ≥ 80% to proceed; an irreversible one (`--stake 5`) needs ~96% — below that, the gate says `VERIFY` instead of letting you act on a hunch, and below even odds `ABSTAIN`.
 
 Both surfaces drive a global agent ledger at `~/.anamnesis/agent.json`
 (`ANAMNESIS_AGENT_DATA`). From a shell, `ana show`, `ana resolve` and the others that take an id find
@@ -105,8 +105,8 @@ of call you misjudge — estimates, bug hypotheses, "tests pass first try".
 ## `resolve_by` is not optional in practice
 
 The sequential evidence test orders claims by a date that is fixed before the
-outcome is known. A claim with no `resolve_by` falls back to its creation date,
-which works — but a real deadline is better, because it is the date you actually
+outcome is known. A claim with no `resolve_by` is due 1 to 7 days after it was logged,
+by its `kind:`, which works — but a real deadline is better, because it is the date you actually
 expect to know, and it keeps a long-horizon prediction from sitting at the front
 of the queue blocking everything behind it.
 
@@ -183,8 +183,8 @@ too. The claim is due today and gets its tags by itself:
 `who:claude` and `session:<date>`; `--tags` adds more. The post-tool hooks add `model:`, which the
 command cannot know, from Claude Code's own transcript. If your sentence says that the run fails, put
 `--fails` before the `--`: the claim is then TRUE where the command failed. A sentence that says the
-opposite, such as "the new test fails" without `--fails`, is refused before anything is logged or
-run, and so is a command that settles nothing.
+opposite, such as "the new test fails" before a test run without `--fails`, is refused before anything
+is logged or run, and so is a command that settles nothing.
 
 A run that gives no answer, because no test ran or a signal ended it, leaves the claim open, and the
 same line typed again on the same day asks the same question again; another probability is kept as a
@@ -233,7 +233,7 @@ below, of node and Python (`SyntaxError: `, `ImportError: `) and of a compiler (
 `error TS2304: `). A command that runs no tests, or a script with words of its own, is taken at its
 exit status. The command is stored as `check_fails`: a version before
 0.7.0 finds no check there and refuses, where it would have graded the claim backwards. If your
-sentence says the opposite of its pin, `ana add` tells you so.
+sentence says the opposite of the test run it is pinned to, `ana add` tells you so.
 
 A failed run leaves the names of what failed with the claim: the first three, and how many more
 there were. `ana run` prints them above its last line, so they are still there after `| tail -3`, and
@@ -321,8 +321,8 @@ legacy handshake:
 
 - **Modern**: `2026-07-28` — no `initialize`, per-request `_meta` carrying the
   protocol version and client info, and `server/discover` (which servers MUST
-  implement). An unsupported version returns `UnsupportedProtocolVersionError`,
-  code `-32022`, listing what is supported. Results carry `resultType`, and those of
+  implement). An unsupported version is answered with error `-32022` (the specification's
+  `UnsupportedProtocolVersionError`), listing what is supported. Results carry `resultType`, and those of
   `tools/list` and `server/discover` the caching hints `ttlMs` and `cacheScope`.
 - **Legacy**: `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05` via
   `initialize`. A version outside that list negotiates down to the newest

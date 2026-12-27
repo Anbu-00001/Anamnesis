@@ -92,8 +92,9 @@ say how a run ended.
   taken for a run that never started, even under `1 failed in 0.04s`. The closing line now comes
   first, and those words decide only where no test is counted as failed, as when a test file does
   not load. Those runs stay open.
-- **A program that could not be started was graded FALSE.** Exit 126 and 127, from a shell, `env`,
-  `nice` or npm, now leave the claim open, unless a test had failed before that.
+- **A program that could not be started was graded FALSE** where the message was not one of the few
+  that were known: `sh -c nosuchprogram` says `not found`, not `command not found`. Exit 126 and 127,
+  from a shell, `env`, `nice` or npm, now leave the claim open, unless a test had failed before that.
 - **A test or an argument that does not exist was graded as a failed test.** `cargo test --
   --nocaptrue`, `python -m unittest test_a.NoSuchTest`, `node --test nosuchfile` and `gradle
   :ap:test` exit as a failed suite does, and a claim was settled FALSE by a slip of the keyboard.
@@ -217,7 +218,7 @@ say how a run ended.
   two whole percents that `--second-prob` can store, 43 were read back one step beside what was
   written. A level of 0.9999999999999999 came back as 1, and the ledger was refused. Numbers are now
   read back as they were written.
-- **`ana decide --stake -5` answered PROCEED at any probability**, as if nothing were at stake. The
+- **`ana decide --stake=-5` answered PROCEED at any probability**, as if nothing were at stake. The
   command and the MCP tool now refuse a stake or a cost of checking that is below zero or no finite
   number.
 - **`ana list | head` ended in a Rust panic** once the list was longer than a pipe holds, and so did
