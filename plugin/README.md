@@ -25,7 +25,7 @@ start so you actually plan differently.
   `kind:` so you learn *per type of call* (estimates vs bug-hypotheses vs …).
 - **`/resolve`** — score it the moment reality answers.
 - **`/calibration`** — the full mirror on demand.
-- **`Stop` hook** — a line to *you* (not the model): once per session when predictions are overdue, and once a day about a check that has never failed although by the agent's own numbers it should have. It never returns context: Claude Code reads context from a Stop hook as "keep going".
+- **`Stop` hook** — a line to *you* (not the model): once per session when predictions are overdue, and once a week about a check that has never failed although by the agent's own numbers it should have. It never returns context: Claude Code reads context from a Stop hook as "keep going".
 
 It is local-first, no-network, no-LLM. The ledger is a plain JSON file you own at
 `~/.anamnesis/agent.json` (override with `ANAMNESIS_AGENT_DATA`).

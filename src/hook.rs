@@ -505,8 +505,10 @@ fn first_stop_of_session(session: &str) -> bool {
 }
 
 /// What to tell the person about a check of this project that has never failed, where that is odd
-/// ([`crate::check::NeverFailed`]). Once a day each, remembered in a marker file beside the prompt
-/// counters, until it has failed once.
+/// ([`crate::check::NeverFailed`]). Once in a calendar week each, remembered in a marker file beside
+/// the prompt counters, until it has failed once. The person hears it in both arms of the weekly
+/// trial and passes it on to the agent. So it asks for the break and names no command of `ana` to do
+/// it with, and no week has it more than once.
 fn never_failed_here(ledger: &Ledger, here: &[String], today: NaiveDate) -> Option<String> {
     let odd = crate::check::never_failed(ledger, today)
         .into_iter()
@@ -514,12 +516,12 @@ fn never_failed_here(ledger: &Ledger, here: &[String], today: NaiveDate) -> Opti
         .find(|c| {
             let name = sanitize(&format!("{} {}", c.check, c.project));
             let marker = dirs_counters().map(|d| d.join(format!("{name}.never")));
-            let day = today.to_string();
+            let week = today.format("%G-W%V").to_string();
             marker.is_some_and(|m| {
-                std::fs::read_to_string(&m).ok().as_ref() != Some(&day)
+                std::fs::read_to_string(&m).ok().as_ref() != Some(&week)
                     && m.parent()
                         .is_some_and(|d| std::fs::create_dir_all(d).is_ok())
-                    && std::fs::write(&m, &day).is_ok()
+                    && std::fs::write(&m, &week).is_ok()
             })
         })?;
     let ungraded = match odd.ungraded {
@@ -527,7 +529,7 @@ fn never_failed_here(ledger: &Ledger, here: &[String], today: NaiveDate) -> Opti
         n => format!(" {n} more got no grade."),
     };
     Some(format!(
-        "the check `{}` has never failed. It passed all {} pinned runs in this project, though the agent's own numbers expected about {:.0} of them to fail.{ungraded} Perhaps it cannot fail. To find out, have the agent break something on purpose and run `ana try PROB \"it fails\" --fails -- <the check>`. (Said once a day until it has failed once; `ana where` lists such checks.)",
+        "the check `{}` has never failed. It passed all {} pinned runs in this project, though the agent's own numbers expected about {:.0} of them to fail.{ungraded} Perhaps it cannot fail. To find out, have the agent break something on purpose, run the check and undo the break. (Said once a week until a failure of it is on record; `ana where` lists such checks.)",
         untrusted::line(&odd.check, untrusted::MAX_LINE),
         odd.passes,
         odd.expected

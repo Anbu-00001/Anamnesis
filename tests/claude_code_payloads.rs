@@ -1503,13 +1503,45 @@ fn a_check_that_has_never_failed_is_told_to_the_person_and_never_to_the_model() 
         "passed all 14 pinned runs",
         "about 4 of them to fail",
         "1 more got no grade",
-        "ana try PROB \"it fails\" --fails -- <the check>",
+        "break something on purpose, run the check and undo the break",
     ] {
         assert!(told.contains(part), "no {part:?} in: {told}");
+    }
+    // A person passes this on to the agent, in an OFF week too. So it asks for the break and names
+    // no command of the tool to do it with, and it is the same in every week: other words would
+    // give the week away.
+    for tool in ["ana try", "ana run", "ana add", "--fails"] {
+        assert!(!told.contains(tool), "{tool:?} in: {told}");
+    }
+    for on in [None, Some(true)] {
+        let other = setup(if on.is_some() {
+            "neverfailed-on"
+        } else {
+            "neverfailed-none"
+        });
+        if let Some(on) = on {
+            enrol(&other, on);
+        }
+        pinned_runs(&other, "npm test", &runs);
+        assert_eq!(stop(&other, "a", "/work/project"), out, "{on:?}");
+        let _ = fs::remove_dir_all(&other.dir);
     }
     assert!(reply.get("hookSpecificOutput").is_none(), "{out}");
     assert_eq!(stop(&s, "a", "/work/project"), "", "said twice in a day");
     assert_eq!(stop(&s, "b", "/work/project"), "", "said twice in a day");
+    // The arms go by calendar weeks, and so does the line: at most once in each, whatever the arm.
+    let marker = s
+        .dir
+        .join(".anamnesis/counters")
+        .join("npm-test-project.never");
+    let week = |days: i64| {
+        let day = chrono::Utc::now().date_naive() - chrono::Duration::days(days);
+        day.format("%G-W%V").to_string()
+    };
+    assert_eq!(fs::read_to_string(&marker).unwrap(), week(0));
+    fs::write(&marker, week(7)).unwrap();
+    assert_eq!(stop(&s, "g", "/work/project"), out, "a new week, still so");
+    assert_eq!(stop(&s, "g", "/work/project"), "", "said twice in a week");
     let page = where_(&s);
     assert!(
         page.contains("`npm test`") && page.contains("14 passes"),

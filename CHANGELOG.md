@@ -18,8 +18,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **You are told of a check that has never failed.** A check that cannot fail looks like one that
   never had to, and a score rests on both alike. Where a pinned check has passed ten times or more
   and never failed, and the agent's own numbers gave that less than one chance in a hundred, the
-  Stop hook says so to you, never to the model, once a day until it has failed once. `ana where`
-  lists every check with ten passes and no failure.
+  Stop hook says so to you, never to the model, and asks you to have the agent break something on
+  purpose. It says so once a week until a failure is on record. It names no command of `ana` for the
+  agent and is the same in every week of the trial. `ana where` lists every check with ten passes and
+  no failure.
 - **A failed run keeps the names of what failed.** A grade said `npm test` exited 1, and nothing
   else, for the twelfth time. The first three names now stay with the claim, with how many more
   there were. `ana run` prints them above its last line, where `| tail -3` still shows them, `ana

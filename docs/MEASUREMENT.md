@@ -484,6 +484,19 @@ is when the trial begins, and its words have changed since this addendum was wri
 
 Nothing here changes a rule, an outcome or the draw.
 
+**Dated note, 2026-12-27, before any trial data: what the person is told.** Lines to the person are
+no part of the arm and stay the same in both. One of them is new: where a pinned check has never
+failed, although by the agent's own numbers it should have by now, the `Stop` hook asks the person
+to have the agent break something on purpose and run it.
+
+- **It names no command of the tool.** A person passes such a line on, in an OFF week too, and a
+  command in it would put the tool back into the agent's hands.
+- **It comes at most once in a calendar week,** which is how long an arm lasts, and stops when a
+  failure of that check is on record.
+- **What is left:** in an OFF week the agent runs the broken check without a pin, so nothing is on
+  record and the line comes once more the week after. That can mean one more run that fails on
+  purpose in an OFF week than in an ON one, for each such check, which would flatter the tool.
+
 ## Addendum 5, 2026-11-08: the test surface, and the refusal as an experiment, before any data
 
 Written before the logger below had recorded a line, and before addendum 4's first week. Two
