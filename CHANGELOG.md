@@ -37,6 +37,11 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   the words of the runners, of node and Python, and of a compiler. An older `ana` refuses such a
   claim, which it would have graded backwards. `ana add` says so when a sentence and
   its pin say opposite things. MCP's `predict` takes `fails`.
+- **The weekly trial's report counts the failures that were on purpose.** A run pinned with `--fails`
+  counts there as the failure it was, and a week without the tool has no such pins. `crossover_report.py`
+  now says how many turns such runs decide, per arm, and gives the difference once more without them.
+  The run lines of `outcomes.jsonl` name the claim of an `ana run "$ID"` too, read from what the run
+  printed (MEASUREMENT.md, note of 2026-12-27).
 
 ### Fixed
 

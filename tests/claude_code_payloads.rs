@@ -2084,19 +2084,48 @@ fn the_trial_report_finds_its_outcome_in_the_lines_the_hooks_write() {
         "{}\n[ab12cd] resolved FALSE.  you said 80%  →  Brier 0.640 on this one\n",
         out.trim_end()
     );
-    for (on, command, printed) in [
-        (false, "pytest -q 2>&1 | tail -30", &out),
-        (true, "ana run ab12cd -- pytest -q 2>&1 | tail -30", &told),
-    ] {
-        let s = setup(&format!("trial_report_{on}"));
+    let meant = told.replace("FALSE.", "TRUE: it was to fail, and it did.");
+    let claim = |fails: &str| {
+        let pin = format!("ana add x --prob 0.8 {fails} --check 'pytest -q'");
+        format!("ID=$({pin} | cut -c8-13); ana run \"$ID\" -- pytest -q 2>&1 | tail -30")
+    };
+    for (i, (on, command, printed, on_purpose)) in [
+        (false, "pytest -q 2>&1 | tail -30".to_string(), &out, 0),
+        (
+            true,
+            "ana run ab12cd -- pytest -q 2>&1 | tail -30".into(),
+            &told,
+            0,
+        ),
+        (true, claim(""), &told, 0),
+        (true, claim("--fails"), &meant, 1),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let s = setup(&format!("trial_report_{i}"));
         enrol(&s, on);
+        if command.contains("ana ") {
+            let mut add = Command::new(ANA);
+            add.args(["add", "x", "--prob", "0.8", "--check", "pytest -q"]);
+            if command.contains("--fails") {
+                add.arg("--fails");
+            }
+            let added = add.env("ANAMNESIS_DATA", &s.ledger).output().unwrap();
+            assert!(added.status.success(), "{added:?}");
+            let mut ledger: serde_json::Value =
+                serde_json::from_str(&fs::read_to_string(&s.ledger).unwrap()).unwrap();
+            let last = ledger["claims"].as_array_mut().unwrap().last_mut().unwrap();
+            last["id"] = "ab12cd".into();
+            fs::write(&s.ledger, ledger.to_string()).unwrap();
+        }
         let mut edit: serde_json::Value = serde_json::from_str(&fixture("pass_echo")).unwrap();
         edit["tool_name"] = "Edit".into();
         edit["tool_input"] = serde_json::json!({
             "file_path": "/work/project/a.py", "old_string": "1", "new_string": "2"
         });
         hook(&s, "post-tool", &edit.to_string());
-        finished(&s, command, 0, printed);
+        finished(&s, &command, 0, printed);
         let report = Command::new("python3")
             .arg(&script)
             .arg("--ledger")
@@ -2117,6 +2146,12 @@ fn the_trial_report_finds_its_outcome_in_the_lines_the_hooks_write() {
                 && row.contains("1.000"),
             "`{command}`: {row}\n{text}"
         );
+        // A run that was to fail counts as the failure it was, and the report says so.
+        let pins = usize::from(on);
+        let counted = format!(
+            "decide {on_purpose} of the failing turns in ON weeks and 0 in OFF weeks (the claim is known for {pins} of {pins} `ana run` runs)"
+        );
+        assert!(text.contains(&counted), "`{command}`: {text}");
         let _ = fs::remove_dir_all(&s.dir);
     }
 }

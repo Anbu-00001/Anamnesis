@@ -484,10 +484,10 @@ is when the trial begins, and its words have changed since this addendum was wri
 
 Nothing here changes a rule, an outcome or the draw.
 
-**Dated note, 2026-12-27, before any trial data: what the person is told.** Lines to the person are
-no part of the arm and stay the same in both. One of them is new: where a pinned check has never
-failed, although by the agent's own numbers it should have by now, the `Stop` hook asks the person
-to have the agent break something on purpose and run it.
+**Dated note, 2026-12-27, before any trial data: what the person is told, and runs that were to
+fail.** Lines to the person are no part of the arm and stay the same in both. One of them is new:
+where a pinned check has never failed, although by the agent's own numbers it should have by now,
+the `Stop` hook asks the person to have the agent break something on purpose and run it.
 
 - **It names no command of the tool.** A person passes such a line on, in an OFF week too, and a
   command in it would put the tool back into the agent's hands.
@@ -496,6 +496,23 @@ to have the agent break something on purpose and run it.
 - **What is left:** in an OFF week the agent runs the broken check without a pin, so nothing is on
   record and the line comes once more the week after. That can mean one more run that fails on
   purpose in an OFF week than in an ON one, for each such check, which would flatter the tool.
+
+**Runs that were to fail are counted now.** A test is written first and seen red, a new test is run
+on the old code, a fault is put in to see whether a test finds it. The model that builds the tool,
+not a person, read the failing runs that decide an edit-turn in old transcripts one by one. Runs
+like these were no rare exception among them, bare and through `ana run`, and no order of edits and
+runs that was tried tells them from the others. So they stay in the outcome, in both arms, where
+they add noise, and a bias only if one arm has more of them. An ON week may, because there the tool
+asks for a prediction of such a run as well.
+
+`crossover_report.py` therefore counts the turns that a run pinned to fail (`--fails`) decides, per
+arm, and gives the difference once more by each turn's first run that was not pinned so. That
+reading is exploratory and leans towards the tool, because an OFF week asks for no pins and keeps
+its own such runs. Which runs they are, the claims in the ledger say. For that a run line now has
+the claim of an `ana run "$ID"` too, read from what the run printed. Where that names two claims or
+none, the line has none, and the report says for how many runs the claim is known.
+
+Nothing here changes a rule, an outcome or the draw.
 
 ## Addendum 5, 2026-11-08: the test surface, and the refusal as an experiment, before any data
 

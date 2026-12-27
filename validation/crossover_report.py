@@ -5,12 +5,14 @@
     python3 validation/crossover_report.py --export     # one line to share (card D)
     python3 validation/crossover_report.py --selftest
 
-Standard library only. It reads two files beside the agent ledger and writes nothing:
+Standard library only. It writes nothing, and reads two files beside the agent ledger:
 
   * trial.json: the start Monday and, per pair of weeks, whether the pair opens ON
     (`ana trial start` writes it once);
   * outcomes.jsonl: one line per file edit and per test run the hooks saw, in both arms.
     Never a command, a file name or any content.
+
+From the ledger itself it takes one thing, the claims that say a run fails (`--fails`).
 
 The rules are fixed in docs/MEASUREMENT.md, addendum 4 and its note of 2026-12-25, before the
 data exist:
@@ -105,11 +107,26 @@ def ended_by_runner(run):
     return None if run.get("seen_by") == "ana" else ended(run)
 
 
+def pinned_to_fail(path):
+    """The ids of the claims that say a run fails (`--fails`), or None if the ledger cannot be read."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            return {c["id"] for c in json.load(f)["claims"] if c.get("check_fails") is not None}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def was_to_fail(run, to_fail):
+    """Whether the claim this run settled says that it fails. An id can be typed short."""
+    claim = run.get("claim")
+    return bool(claim) and any(i.startswith(claim) for i in to_fail or ())
+
+
 def is_test_run(e):
     return e.get("kind") == "run" and e.get("runner") != "other"
 
 
-def edit_turns(events, kinds=("edit",), how=ended):
+def edit_turns(events, kinds=("edit",), how=ended, to_fail=()):
     """One record per (session, prompt, repo) that edited a file: its last edit, and what
     the test runs after that edit said. Addendum 4 counts tool edits only; addendum 5's
     sensitivity reading adds `shell_edit` lines."""
@@ -142,6 +159,7 @@ def edit_turns(events, kinds=("edit",), how=ended):
             "failed_if_unread": True if hidden else failed,
             "later_run": bool(after),
             "first_read": bool(known) and known[0] is after[0],
+            "failed_on_purpose": bool(failed) and was_to_fail(known[0], to_fail),
             "ended_green": bool(known_in_turn) and how(known_in_turn[-1]) == "pass",
             "runs_in_turn": len(in_turn),
             "minutes_to_green": None if green is None else (green["_t"] - t).total_seconds() / 60,
@@ -208,7 +226,7 @@ def differences(trial, rows, key):
     return ds, dropped
 
 
-def analyse(trial, events, today):
+def analyse(trial, events, today, to_fail=()):
     for e in events:
         e["_t"] = parse_ts(e["at"])
 
@@ -220,9 +238,10 @@ def analyse(trial, events, today):
                 weeks[a[1]].append(t)
         return weeks
 
-    weeks = by_week(edit_turns(events))
+    weeks = by_week(edit_turns(events, to_fail=to_fail))
     with_shell = by_week(edit_turns(events, kinds=("edit", "shell_edit")))
     runner_only = by_week(edit_turns(events, how=ended_by_runner))
+    not_on_purpose = by_week(edit_turns(events, how=lambda r: None if was_to_fail(r, to_fail) else ended(r)))
     runs_by_week = collections.defaultdict(list)
     for e in events:
         if e.get("kind") == "run":
@@ -261,6 +280,8 @@ def analyse(trial, events, today):
             "rate_runner_only": rate_of(runner_only[i]),
             "rate_first_read": rate_of([t for t in turns if t["first_read"]]),
             "rate_unread_failed": rate_of(turns, "failed_if_unread"),
+            "failed_on_purpose": sum(t["failed_on_purpose"] for t in turns),
+            "rate_not_on_purpose": rate_of(not_on_purpose[i]),
             "runs": [r for r in runs if is_test_run(r)],
         })
     ds, dropped = differences(trial, rows, "rate")
@@ -292,8 +313,20 @@ def report_readable(rows, p):
     p("")
 
 
-def report(trial, events, today, out=sys.stdout):
-    rows, ds, dropped, complete = analyse(trial, events, today)
+def report_on_purpose(rows, to_fail, p):
+    """Rule 1 takes a run that was meant to fail as the failure it was, and an OFF week has no pin to
+    tell one by. If the tool leads to more of them, ON weeks look worse than they are."""
+    if to_fail is None:
+        p("Runs pinned to fail (`--fails`) are not counted: the ledger could not be read.")
+        return
+    of = {arm: sum(r["failed_on_purpose"] for r in rows if r["arm"] == arm) for arm in ("on", "off")}
+    pinned = [r for row in rows for r in row["runs"] if r.get("via") == "ana_run"]
+    p(f"Runs pinned to fail (`--fails`) decide {of['on']} of the failing turns in ON weeks and {of['off']} in OFF weeks "
+      f"(the claim is known for {sum(bool(r.get('claim')) for r in pinned)} of {len(pinned)} `ana run` runs).")
+
+
+def report(trial, events, today, to_fail=(), out=sys.stdout):
+    rows, ds, dropped, complete = analyse(trial, events, today, to_fail)
     p = lambda *a: print(*a, file=out)
     p(f"Weekly trial [{trial['id']}]: {len(trial['on_first'])} pairs from {trial['start']} "
       "(docs/MEASUREMENT.md, addendum 4)")
@@ -313,6 +346,7 @@ def report(trial, events, today, out=sys.stdout):
     p("")
     off_adh = sum(1 for r in rows if r["adherent"] is False)
     p(f"Weeks not in their arm (rule 4): {off_adh}. They are analysed as assigned.")
+    report_on_purpose(rows, to_fail, p)
     if dropped:
         p(f"Pairs with a week that has no edit-turn with a known end, left out of the test: {dropped}")
     if not ds:
@@ -324,7 +358,11 @@ def report(trial, events, today, out=sys.stdout):
       "(positive means more handoff failures without the tool)")
     for key, what in (("rate_runner_only", "runs of which only `ana run`'s own words were visible left out"),
                       ("rate_first_read", "only turns whose very first later run could be read"),
-                      ("rate_unread_failed", "a first later run that could not be read taken as a failure")):
+                      ("rate_unread_failed", "a first later run that could not be read taken as a failure"),
+                      ("rate_not_on_purpose", "runs pinned to fail left out; an OFF week asks for no pins, so this "
+                       "leans towards the tool")):
+        if key == "rate_not_on_purpose" and to_fail is None:
+            continue
         alt, _ = differences(trial, rows, key)
         p(f"  the same, {what} (exploratory): "
           + (f"{statistics.fmean(alt):+.3f} over {len(alt)} pair(s)" if alt else "no pair"))
@@ -426,6 +464,26 @@ def selftest():
         f.seek(0)
         text = f.read()
     assert "Confirmatory reading" in text and "+1.000" in text, text
+    # ON weeks that fail as often, but only by runs that were pinned to fail: the registered
+    # difference is none, and the reading without such runs is all of it.
+    meant = []
+    for e in events:
+        if e["kind"] == "run" and e["arm"] == "on":
+            meant.append({**e, "graded": "fail", "via": "ana_run", "claim": "ab12cd"})
+            e = {**e, "at": e["at"].replace(":30Z", ":40Z")}
+        meant.append(e)
+    meant.append({"kind": "run", "at": "2027-01-05T12:00:00Z", "session": "other", "prompt": 1, "repo": "r",
+                  "graded": "pass", "arm": "on", "via": "ana_run", "claim": None})
+    assert analyse(trial, meant, dt.date(2027, 2, 1), {"ab12cd"})[1] == [0.0, 0.0]
+    for ids, told, last in (({"ab12cd"}, "decide 6 of the failing turns in ON weeks and 0 in OFF weeks (the claim is known "
+                             "for 6 of 7", "leans towards the tool (exploratory): +1.000 over 2 pair(s)"),
+                            (set(), "decide 0 of", "leans towards the tool (exploratory): +0.000 over 2 pair(s)"),
+                            (None, "are not counted", None)):
+        with tempfile.TemporaryFile("w+") as f:
+            report(trial, meant, dt.date(2027, 2, 1), ids, out=f)
+            f.seek(0)
+            text = f.read()
+        assert told in text and (last in text if last else "leans towards" not in text), (ids, text)
     line = json.loads(export_line(trial, events, dt.date(2027, 2, 1)))
     assert line["differences"] == [1.0, 1.0] and line["complete"], line
     assert not any(k in json.dumps(line) for k in ("s0", "2027-01")), line
@@ -434,13 +492,13 @@ def selftest():
 
 def selftest_reading(trial):
     """How a run's end is read. One edit-turn in week 1 (ON), then these runs after it."""
-    def week_1(*runs):
+    def week_1(*runs, to_fail=()):
         events = [{"kind": "edit", "at": "2027-01-05T10:00:00Z", "session": "s", "prompt": 1, "repo": "r"}]
         for i, run in enumerate(runs):
             events.append({"kind": "run", "at": f"2027-01-05T10:{i + 1:02d}:00Z", "session": "s", "prompt": 1,
                            "repo": "r", "arm": "on", "runner": "pytest", "via": "bare",
                            "graded": "untrusted", "seen": "unknown", "seen_by": "none", **run})
-        return analyse(trial, events, dt.date(2027, 1, 6))[0][0]
+        return analyse(trial, events, dt.date(2027, 1, 6), to_fail)[0][0]
     piped = lambda said, by="runner": {"seen": said, "seen_by": by}
     pinned = lambda said, by="runner": {**piped(said, by), "via": "ana_run", "graded": "not_graded"}
     unread = {}
@@ -467,6 +525,22 @@ def selftest_reading(trial):
     # An `ana run` of a project's own script is a call of `ana`, and no test run.
     script = week_1({**pinned("fail", "ana"), "runner": "other"}, piped("pass"))
     assert script["rate"] == 0.0 and script["ana_runs"] == 1 and script["runs_per_turn"] == 1.0, script
+    # A run that was pinned to fail counts as it ended. How many turns such runs decide is told, and
+    # each turn is read once more by its first run that was not pinned to fail.
+    def purpose(*runs):
+        row = week_1(*runs, to_fail=("ab12cd",))
+        return row["rate"], row["failed_on_purpose"], row["rate_not_on_purpose"]
+    broken = {**pinned("fail"), "claim": "ab12cd"}
+    assert purpose(broken, piped("pass")) == (1.0, 1, 0.0), purpose(broken, piped("pass"))
+    assert purpose({**broken, "claim": "ab1"}, piped("fail")) == (1.0, 1, 1.0)  # an id can be typed short
+    assert purpose(broken) == (1.0, 1, None)
+    assert purpose({**broken, "claim": "ffffff"}, piped("pass")) == (1.0, 0, 1.0)
+    assert purpose({**broken, "claim": None}, piped("pass")) == (1.0, 0, 1.0)
+    assert purpose({**broken, "claim": ""}, piped("pass")) == (1.0, 0, 1.0)
+    # One that passed after all is no failure to account for, nor is one that decides nothing.
+    assert purpose({**pinned("pass"), "claim": "ab12cd"}) == (0.0, 0, None)
+    assert purpose(piped("pass"), broken) == (0.0, 0, 0.0)
+    assert purpose(piped("fail"), broken) == (1.0, 0, 1.0)
     # Every run line speaks for the arm that was in force, whatever the grader made of it.
     assert week_1({**piped("pass"), "arm": "off"})["adherent"] is False
     assert week_1(piped("pass"))["adherent"] is True
@@ -481,6 +555,13 @@ def selftest_reading(trial):
     # A log from before `seen` existed: every line is there and none has an outcome.
     old = {"seen": None, "seen_by": None}
     assert "no reading 2" in said(old, old) and "!!" in said(old, old)
+
+    with tempfile.TemporaryDirectory() as d:
+        ledger = os.path.join(d, "agent.json")
+        assert pinned_to_fail(ledger) is None, "no ledger is not a ledger without such claims"
+        with open(ledger, "w") as f:
+            json.dump({"claims": [{"id": "a1", "check_fails": "pytest"}, {"id": "b2", "check": "pytest"}, {"id": "c3"}]}, f)
+        assert pinned_to_fail(ledger) == {"a1"}
 
 
 def main():
@@ -504,7 +585,7 @@ def main():
     if a.export:
         print(export_line(trial, events, today))
     else:
-        report(trial, events, today)
+        report(trial, events, today, pinned_to_fail(a.ledger))
     return 0
 
 
