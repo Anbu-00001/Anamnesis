@@ -2756,6 +2756,7 @@ fn plain_summary(d: &ReportData) -> PlainSummary {
     // gap of roughly −1e-15, and was therefore called "Well calibrated" while its
     // Brier skill was −0.520.
     let (verdict_word, verdict_class): (String, &'static str) = match d.verdict {
+        Verdict::InsufficientData if ranges => ("Number ranges off".into(), "unknown"),
         Verdict::InsufficientData => ("Not enough data".into(), "unknown"),
         Verdict::Withheld => ("Withheld".into(), "unknown"),
         Verdict::Overconfident => ("Overconfident".into(), "over"),
@@ -2768,15 +2769,15 @@ fn plain_summary(d: &ReportData) -> PlainSummary {
             ("Off in one group".into(), "unknown")
         }
         Verdict::NoEvidenceOfMiscalibration if ranges => ("Number ranges off".into(), "unknown"),
+        Verdict::NoEvidenceOfMiscalibration if signs_short_of_proof(d) => {
+            ("Nothing proven yet".into(), "unknown")
+        }
         // A quiet test that would miss most 30% errors is not a green light: the badge
         // and card showed "No miscalibration found" in green at a sensitivity of 4%.
         Verdict::NoEvidenceOfMiscalibration
             if d.sensitivity.is_some_and(|r| r < DIALED_MIN_SENSITIVITY) =>
         {
             ("Nothing found yet".into(), "unknown")
-        }
-        Verdict::NoEvidenceOfMiscalibration if signs_short_of_proof(d) => {
-            ("Nothing proven yet".into(), "unknown")
         }
         Verdict::NoEvidenceOfMiscalibration => ("No miscalibration found".into(), "good"),
     };
@@ -4015,7 +4016,8 @@ mod tests {
     /// over them that nothing needs correcting, and in the next line gave a correction.
     #[test]
     fn signs_short_of_proof_are_not_called_nothing() {
-        const NOTHING: [&str; 6] = [
+        const NOTHING: [&str; 7] = [
+            "Nothing found yet",
             "Nothing here needs correcting",
             "Nothing in the record shows",
             "Neither check finds",
@@ -4024,6 +4026,8 @@ mod tests {
             "No miscalibration found",
         ];
         for (ledger, by_the_test, by_the_size) in [
+            // So few that the test would miss most errors, which is no reason to pass over the signs.
+            (rows(&[(0.75, 20, 9)]), true, true),
             (rows(&[(0.9, 60, 48)]), true, true),
             (five_points_high(60), true, false),
             (
@@ -4283,8 +4287,17 @@ mod tests {
         assert!(page.contains("Your number ranges are TOO NARROW"), "{page}");
         assert!(page.contains("times as wide"), "{page}");
         assert_eq!(mood(&d).name, "CLOSE");
-        let badge = render_badge_svg(&ledger, None, 10, td());
-        assert!(badge.contains("Number ranges off"), "{badge}");
+        // Also where the yes/no calls are too few for a verdict, or none.
+        for yes_no in [600, 10, 0] {
+            let mut ledger = ledger.clone();
+            ledger.claims.drain(yes_no..600);
+            let badge = render_badge_svg(&ledger, None, 10, td());
+            assert!(badge.contains("Number ranges off"), "{yes_no}: {badge}");
+        }
+        let mut as_said = Ledger::default();
+        as_said.claims.extend(ranges(80, 64));
+        let badge = render_badge_svg(&as_said, None, 10, td());
+        assert!(badge.contains("Not enough data"), "{badge}");
         let rich = render(&ledger, None, 10, td());
         assert!(
             rich.contains("But your number ranges are TOO NARROW"),
