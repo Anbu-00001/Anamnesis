@@ -1,0 +1,290 @@
+{
+  "claims": [
+    {
+      "id": "71941e",
+      "statement": "The bridge opens this spring — or not",
+      "created_at": "2026-12-27T06:33:45.331965474Z",
+      "resolve_by": "2027-04-30",
+      "horizon_days": 3,
+      "tags": [
+        "city",
+        "kind:estimate"
+      ],
+      "kind": "binary",
+      "stake": 3.0,
+      "forecasts": [
+        {
+          "at": "2026-12-27T06:33:45.331965474Z",
+          "prob": 0.35,
+          "because": "the steel is late"
+        },
+        {
+          "at": "2026-12-27T06:33:45.339407351Z",
+          "prob": 0.2,
+          "because": "and now the paint"
+        }
+      ]
+    },
+    {
+      "id": "d139b6",
+      "statement": "The ferry runs on time",
+      "created_at": "2026-12-27T06:33:45.345954848Z",
+      "horizon_days": 3,
+      "tags": [
+        "kind:approach"
+      ],
+      "kind": "binary",
+      "forecasts": [
+        {
+          "at": "2026-12-27T06:33:45.345954848Z",
+          "prob": 0.85
+        }
+      ],
+      "resolution": {
+        "at": "2026-12-27T06:33:45.352895201Z",
+        "outcome": "true",
+        "note": "it did"
+      }
+    },
+    {
+      "id": "85468d",
+      "statement": "Days until the paint dries",
+      "created_at": "2026-12-27T06:33:45.360217689Z",
+      "horizon_days": 7,
+      "tags": [],
+      "kind": "numeric",
+      "forecasts": [
+        {
+          "at": "2026-12-27T06:33:45.360217689Z",
+          "interval": {
+            "low": 3.0,
+            "high": 9.0,
+            "level": 0.9
+          }
+        },
+        {
+          "at": "2026-12-27T06:33:45.367468140Z",
+          "interval": {
+            "low": 4.0,
+            "high": 8.5,
+            "level": 0.9
+          }
+        }
+      ],
+      "resolution": {
+        "at": "2026-12-27T06:33:45.373020292Z",
+        "value": 7.25
+      }
+    },
+    {
+      "id": "778d3f",
+      "statement": "Litres of paint",
+      "created_at": "2026-12-27T06:33:45.378465784Z",
+      "horizon_days": 1,
+      "tags": [
+        "kind:measurement"
+      ],
+      "kind": "numeric",
+      "forecasts": [
+        {
+          "at": "2026-12-27T06:33:45.378465784Z",
+          "interval": {
+            "low": 10.1,
+            "high": 20.3,
+            "level": 0.8
+          }
+        }
+      ]
+    },
+    {
+      "id": "b515db",
+      "statement": "A question that stops making sense",
+      "created_at": "2026-12-27T06:33:45.385335996Z",
+      "resolve_by": "2027-01-15",
+      "horizon_days": 7,
+      "tags": [],
+      "kind": "binary",
+      "forecasts": [
+        {
+          "at": "2026-12-27T06:33:45.385335996Z",
+          "prob": 0.7
+        }
+      ],
+      "void": {
+        "at": "2026-12-27T06:33:45.392544567Z",
+        "reason": "they built a tunnel"
+      }
+    },
+    {
+      "id": "44849f",
+      "statement": "A sentence with a typo & a < sign",
+      "created_at": "2026-12-27T06:33:45.399145341Z",
+      "horizon_days": 7,
+      "tags": [
+        "kind:compat",
+        "project:toy"
+      ],
+      "kind": "binary",
+      "forecasts": [
+        {
+          "at": "2026-12-27T06:33:45.399145341Z",
+          "prob": 0.55
+        }
+      ],
+      "amendments": [
+        {
+          "at": "2026-12-27T06:33:45.407427879Z",
+          "old_statement": "A sentense with a typo & a < sign",
+          "new_statement": "A sentence with a typo & a < sign"
+        },
+        {
+          "at": "2026-12-27T06:33:45.413199725Z",
+          "old_tags": [],
+          "new_tags": [
+            "kind:compat",
+            "project:toy"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "e5c50c",
+      "statement": "the toy checks pass",
+      "created_at": "2026-12-27T06:33:45.420615226Z",
+      "resolve_by": "2027-01-15",
+      "horizon_days": 1,
+      "tags": [
+        "who:claude",
+        "kind:tests-pass",
+        "project:toy"
+      ],
+      "kind": "binary",
+      "check": "sh passes.sh",
+      "origin": {
+        "client": "claude-code_2-1-251_agent",
+        "repo": "toy",
+        "session": "toy-session"
+      },
+      "forecasts": [
+        {
+          "at": "2026-12-27T06:33:45.420615226Z",
+          "prob": 0.9
+        }
+      ],
+      "resolution": {
+        "at": "2026-12-27T06:33:45.440023863Z",
+        "outcome": "true",
+        "note": "auto: `sh passes.sh` exited 0 (ana run)",
+        "resolved_by": "auto"
+      }
+    },
+    {
+      "id": "a5dafa",
+      "statement": "the other checks pass",
+      "created_at": "2026-12-27T06:33:45.449370660Z",
+      "horizon_days": 1,
+      "tags": [
+        "who:claude",
+        "kind:tests-pass",
+        "project:toy"
+      ],
+      "kind": "binary",
+      "check": "sh fails.sh",
+      "origin": {
+        "client": "claude-code_2-1-251_agent",
+        "repo": "toy",
+        "session": "toy-session"
+      },
+      "forecasts": [
+        {
+          "at": "2026-12-27T06:33:45.449370660Z",
+          "prob": 0.8
+        }
+      ],
+      "resolution": {
+        "at": "2026-12-27T06:33:45.458155227Z",
+        "outcome": "false",
+        "note": "auto: `sh fails.sh` exited 1 (ana run)",
+        "resolved_by": "auto"
+      }
+    },
+    {
+      "id": "f898d1",
+      "statement": "still waiting for its run",
+      "created_at": "2026-12-27T06:33:45.464652251Z",
+      "horizon_days": 1,
+      "tags": [
+        "kind:tests-pass"
+      ],
+      "kind": "binary",
+      "check": "sh later.sh 'two words'",
+      "origin": {
+        "client": "claude-code_2-1-251_agent",
+        "repo": "toy",
+        "session": "toy-session"
+      },
+      "forecasts": [
+        {
+          "at": "2026-12-27T06:33:45.464652251Z",
+          "prob": 0.75
+        }
+      ]
+    },
+    {
+      "id": "4c5b96",
+      "statement": "An imported claim, with a comma",
+      "created_at": "2026-10-01T12:00:00Z",
+      "resolve_by": "2026-10-20",
+      "horizon_days": 3,
+      "tags": [
+        "kind:estimate",
+        "project:toy"
+      ],
+      "kind": "binary",
+      "forecasts": [
+        {
+          "at": "2026-10-01T12:00:00Z",
+          "prob": 0.25
+        }
+      ],
+      "resolution": {
+        "at": "2026-10-21T12:00:00Z",
+        "outcome": "false"
+      }
+    },
+    {
+      "id": "1c4477",
+      "statement": "An imported open one",
+      "created_at": "2026-10-02T12:00:00Z",
+      "resolve_by": "2027-10-02",
+      "horizon_days": 3,
+      "tags": [
+        "kind:approach"
+      ],
+      "kind": "binary",
+      "forecasts": [
+        {
+          "at": "2026-10-02T12:00:00Z",
+          "prob": 0.6
+        }
+      ]
+    },
+    {
+      "id": "83ca12",
+      "statement": "A second look moves the number",
+      "created_at": "2026-12-27T06:33:45.478119594Z",
+      "horizon_days": 3,
+      "tags": [
+        "kind:approach"
+      ],
+      "kind": "binary",
+      "forecasts": [
+        {
+          "at": "2026-12-27T06:33:45.478119594Z",
+          "prob": 0.030000000000000002,
+          "because": "dialectical 0.05 & 0.01 → 0.03"
+        }
+      ]
+    }
+  ]
+}

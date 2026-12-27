@@ -740,7 +740,7 @@
       "resolution": {
         "at": "2025-12-11T10:00:00Z",
         "outcome": "false",
-        "note": "I let an org promise override my own estimate \u2014 beware that"
+        "note": "I let an org promise override my own estimate — beware that"
       }
     },
     {
@@ -1043,7 +1043,7 @@
         {
           "at": "2026-05-30T10:00:00Z",
           "prob": 0.55,
-          "because": "the core is done; UI is the easy part \u2014 said every engineer ever"
+          "because": "the core is done; UI is the easy part — said every engineer ever"
         }
       ]
     },

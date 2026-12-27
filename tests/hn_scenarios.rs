@@ -82,6 +82,32 @@ fn concurrent_adds_keep_every_claim() {
     }
 }
 
+/// A ledger is a file that people keep in git, so an upgrade that rewrote it would show as a change
+/// of every claim. Each of these was written by the version in its name, the second one with all of
+/// that version's commands.
+#[test]
+fn a_ledger_of_an_older_version_keeps_its_bytes() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let dir = workdir("old_bytes");
+    for name in ["ledger_v0_3_0.json", "ledger_v0_6_1.json"] {
+        let old = fs::read_to_string(fixtures.join(name)).unwrap();
+        let claims = old.strip_suffix("\n  ]\n}").unwrap();
+        let ledger = dir.join(name);
+        fs::write(&ledger, &old).unwrap();
+        let (_, e, ok) = run(&ledger, &["add", "one more", "--prob", "0.5"]);
+        assert!(ok, "{name}: {e}");
+        let new = fs::read_to_string(&ledger).unwrap();
+        let Some(added) = new.strip_prefix(claims) else {
+            let changed = claims.lines().zip(new.lines()).find(|(a, b)| a != b);
+            panic!("{name}: a save changed {changed:?}");
+        };
+        assert_eq!(added.matches("\"id\"").count(), 1, "{name}: {added}");
+        let (o, e, ok) = run(&ledger, &["report"]);
+        assert!(ok && o.contains("Brier"), "{name}: {o}{e}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// Scenario 11. A ledger that will not parse is a data-loss emergency: refuse to
 /// write, say where the file is, and leave the bytes untouched.
 #[test]
