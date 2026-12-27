@@ -3,7 +3,7 @@
 All notable changes to this project are documented here.
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.7.0] — unreleased
+## [0.7.0] — 2026-12-27
 
 A prediction about a test run now takes one line to make, run and grade, and it can say that the
 run fails. Most of what is fixed was found by replaying old sessions of coding agents: runs that were
