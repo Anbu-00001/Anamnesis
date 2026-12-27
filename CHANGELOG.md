@@ -3,7 +3,22 @@
 All notable changes to this project are documented here.
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.7.0] — unreleased
+
+A prediction about a test run now takes one line to make, run and grade, and it can say that the
+run fails. Most of what is fixed was found by replaying old sessions of coding agents: runs that were
+graded wrongly, or graded though they had tested nothing, or never seen. The weekly trial of the
+whole tool (MEASUREMENT.md, addendum 4) waited for this release, because the log it reads could not
+say how a run ended.
+
+### Upgrading
+
+- Ledgers load as they are, and no hook has to be registered anew.
+- `ana run` ends with 127 or 126 where a program could not be started, and with 128 and the signal's
+  number where it was killed. Both were 1, as for a failed test.
+- A claim that was pinned to a line with shell syntax in it, such as `CI=1 npm test`, can only be
+  voided, as before. `ana add --check` now refuses such a line and says what to pin instead.
+- An older `ana` keeps a claim made with `--fails` and cannot run it.
 
 ### Added
 

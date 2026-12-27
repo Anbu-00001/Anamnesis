@@ -645,10 +645,10 @@ lines from 2026-11-27 on, or says it mixes the two.
 2026-12-20 the audit has drawn turns at 0.5, as registered. Its primary outcome is addendum 4's
 and had the same hole: of the 207 run lines written since that day, none says pass or fail (the
 note of this date in addendum 4). The engine on the machine changes with the release that logs
-`seen`. `audit_report.py` counts edit-turns from the first day on which a run line carries it, or
-from 2026-12-20 if that is later, prints that day, and leaves earlier turns out of both arms. The
-draw, the test, the 30 turns an arm and the end date stand. No outcome had been looked at when
-this was written, because there was none to look at.
+`seen` (0.7.0, added on 2026-12-27). `audit_report.py` counts edit-turns from the first day on
+which a run line carries it, or from 2026-12-20 if that is later, prints that day, and leaves
+earlier turns out of both arms. The draw, the test, the 30 turns an arm and the end date stand. No
+outcome had been looked at when this was written, because there was none to look at.
 
 ## Running it
 

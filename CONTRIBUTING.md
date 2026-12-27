@@ -125,7 +125,8 @@ The crates.io package is `anamnesis-diary`; the library inside it is `anamnesis`
 command is `ana`. In order:
 
 1. Bump the version everywhere and check: `./scripts/check-versions.sh`.
-2. Date the version's heading in `CHANGELOG.md` and its line in `CITATION.cff`.
+2. Date the version's heading in `CHANGELOG.md`, and give `CITATION.cff` the same version and
+   date. Until then it names the last release. The same script checks that they agree.
 3. `cargo package --list`: only what the `include` allowlist in `Cargo.toml` names ships,
    for good. Unpack the `.crate` and run `cargo test --lib` in it, with `CARGO_TARGET_DIR`
    set to a scratch folder. After the 0.6.1 check, the repo's own debug build was found

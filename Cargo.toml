@@ -2,7 +2,7 @@
 # crates.io has an unrelated `anamnesis`, so the package is `anamnesis-diary`. The library
 # keeps the name `anamnesis` ([lib] below) and the binary stays `ana`.
 name = "anamnesis-diary"
-version = "0.6.1"
+version = "0.7.0"
 edition = "2021"
 # File::lock (src/store.rs) is std as of 1.89.
 rust-version = "1.89"
@@ -10,7 +10,6 @@ description = "A local-first instrument against self-deception: log what you bel
 license = "MIT"
 readme = "README.md"
 repository = "https://github.com/Anbu-00001/Anamnesis"
-homepage = "https://github.com/Anbu-00001/Anamnesis"
 keywords = ["calibration", "forecasting", "brier-score", "decision-making", "cli"]
 categories = ["command-line-utilities", "science"]
 # An allowlist, not an exclude list: the crate is the engine and its CLI. The plugin,

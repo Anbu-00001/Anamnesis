@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# One version, five files. They were 0.3.0, 0.2.0 and 0.1.0 at the time of the
-# pre-launch audit, which is the kind of thing nobody notices until a user does.
+# One version, five files, and CITATION.cff once the release has a date. They were
+# 0.3.0, 0.2.0 and 0.1.0 at the time of the pre-launch audit, which is the kind of
+# thing nobody notices until a user does.
 # The Python pair was added after the same drift reappeared there: the wheel built
 # as 0.3.0 while the crate was 0.4.0, and PyPI versions are not reusable.
 set -euo pipefail
@@ -36,6 +37,14 @@ if bad:
     print(f"version mismatch: marketplace plugins {bad} are not {want}", file=sys.stderr)
     raise SystemExit(1)
 PY
+fi
+
+# CITATION.cff names the last release, and a dated heading in the changelog is one.
+released=$(sed -n "s/^## \[$cargo_v\] — \([0-9-]*\)\$/\1/p" CHANGELOG.md)
+cited="$(sed -n 's/^version: //p' CITATION.cff) $(sed -n 's/^date-released: "\(.*\)"$/\1/p' CITATION.cff)"
+if [ -n "$released" ] && [ "$cited" != "$cargo_v $released" ]; then
+  echo "version mismatch: CHANGELOG.md dates $cargo_v on $released but CITATION.cff has $cited" >&2
+  fail=1
 fi
 
 if [ "$fail" -eq 0 ]; then
