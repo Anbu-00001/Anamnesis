@@ -595,6 +595,20 @@ fn ana_run_claim(cmd: &str) -> Option<String> {
     })
 }
 
+/// The claim a line that `ana` prints is about, and whether it says how that claim's run ended. The
+/// other kind says that the claim was added, or is open from before.
+fn claim_told(line: &str) -> Option<(String, bool)> {
+    let l = line.trim_start();
+    let open = l.split_once(", so [").map(|(_, r)| r);
+    let from = l.strip_prefix("added [").or(l.strip_prefix('[')).or(open)?;
+    let (id, rest) = from.split_once(']')?;
+    let says = |words: [&str; 2]| words.iter().any(|w| rest.starts_with(w));
+    let ended = says([" resolved ", " was not graded"]);
+    let hex = |c: char| c.is_ascii_digit() || matches!(c, 'a'..='f');
+    (id.len() == 6 && id.chars().all(hex) && (ended || says(["  ", " is still open"])))
+        .then(|| (id.to_string(), ended))
+}
+
 /// The claims `ana try` made in `cmd`, which is not told their ids: it prints each in its first line,
 /// and again where it says how the run ended, which is what `| tail -3` leaves.
 fn tried(cmd: &str, out: &str) -> Vec<String> {
@@ -604,20 +618,18 @@ fn tried(cmd: &str, out: &str) -> Vec<String> {
             None => ana_call(command_in(&words(seg))) == Some("try"),
         })
     }
-    let id = |l: &str| {
-        let l = l.trim_start();
-        let open = l.split_once(", so [").map(|(_, r)| r);
-        let from = l.strip_prefix("added [").or(l.strip_prefix('[')).or(open)?;
-        let (id, rest) = from.split_once(']')?;
-        let said = ["  ", " resolved ", " is still open", " was not graded"];
-        let hex = |c: char| c.is_ascii_digit() || matches!(c, 'a'..='f');
-        (id.len() == 6 && id.chars().all(hex) && said.iter().any(|s| rest.starts_with(s)))
-            .then(|| id.to_string())
-    };
     match tries(cmd) {
-        true => out.lines().filter_map(id).collect(),
+        true => out.lines().filter_map(claim_told).map(|c| c.0).collect(),
         false => Vec::new(),
     }
+}
+
+/// The claim that `ana run "$ID"` settled, by what the run printed. Where that names two claims it is
+/// not known which of them the run in the log settled, and none is taken.
+fn settled(out: &str) -> Option<String> {
+    let mut told = out.lines().filter_map(claim_told).filter(|c| c.1);
+    let (id, _) = told.next()?;
+    told.all(|c| c.0 == id).then_some(id)
 }
 
 /// The test run in `cmd`, if there is one: its runner label and the plain command to pin.
@@ -826,7 +838,9 @@ pub(crate) fn log_outcome(
     if let (Some(model), false) = (&model, tried.is_empty()) {
         crate::hook::name_model(ledger_path, session, &tried, model);
     }
-    let claim = ana_run_claim(cmd).or(tried.into_iter().next());
+    let claim = ana_run_claim(cmd)
+        .or(tried.into_iter().next())
+        .or_else(|| settled(&out));
     let rec = json!({
         "v": 3,
         "claim": claim.filter(|_| via == "ana_run"),

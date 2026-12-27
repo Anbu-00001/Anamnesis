@@ -1993,15 +1993,47 @@ fn a_claim_made_and_settled_in_one_line_is_logged_and_gets_its_model() {
     ledger["claims"] = two.to_vec().into();
     let ledger = ledger.to_string();
     let answer = "[bbbbbb] 3 passed\n[aaaaaa] resolved TRUE.  you said 80%";
+    let second = "[bbbbbb] resolved FALSE.  you said 80%";
     let begun = "added [aaaaaa]  80%  \"x\"";
+    let again = "[aaaaaa] is still open from before, and this run may settle it";
     let run = "ana try 0.8 'x' -- pytest -q";
-    for (command, stdout, named) in [
-        (run.to_string(), answer, true),
+    let other = "added [bbbbbb]  80%  \"x\"";
+    let a = Some("aaaaaa");
+    for (command, stdout, named, claim) in [
+        (run.to_string(), answer, true, a),
         // What `| head -1` leaves, and a command that Claude Code moved to the background.
-        (format!("{run} | head -1"), begun, true),
-        (format!("sh -c \"cd a && {run}\""), answer, true),
-        // One claim may be another agent's forecast. This one only ran the command.
-        ("ana run \"$ID\" -- pytest -q".into(), answer, false),
+        (format!("{run} | head -1"), begun, true, a),
+        // One from before that is taken up again.
+        (format!("{run} | head -1"), again, true, a),
+        (format!("sh -c \"cd a && {run}\""), answer, true, a),
+        // One claim may be another agent's forecast. This one only ran the command, so its model
+        // stays off the claim, and the log says which claim it was.
+        ("ana run \"$ID\" -- pytest -q".into(), answer, false, a),
+        (
+            "sh -c 'ana run \"$ID\" -- pytest -q'".into(),
+            answer,
+            false,
+            a,
+        ),
+        // The id that is typed goes before any that is printed.
+        ("ana run aaaaaa -- pytest -q".into(), second, false, a),
+        // A claim that was only logged beside the run is not the one the run settled.
+        (
+            "ana add x --prob 0.8; ana run \"$ID\" -- pytest -q".into(),
+            &format!("{other}\n{answer}"),
+            false,
+            a,
+        ),
+        ("ana run \"$ID\" -- pytest -q".into(), other, false, None),
+        // Of two runs in one line the log cannot say which it was.
+        (
+            "ana run \"$A\" -- pytest -q a; ana run \"$B\" -- pytest -q b".into(),
+            &format!("{answer}\n{second}"),
+            false,
+            None,
+        ),
+        // A bare run settles none, whatever stands in brackets.
+        ("pytest -q".into(), answer, false, None),
     ] {
         fs::write(&s.ledger, &ledger).unwrap();
         let mut v: serde_json::Value = serde_json::from_str(&fixture("pass_cargo_test")).unwrap();
@@ -2015,8 +2047,9 @@ fn a_claim_made_and_settled_in_one_line_is_logged_and_gets_its_model() {
             serde_json::from_str(&fs::read_to_string(&s.ledger).unwrap()).unwrap();
         let got = [&after["claims"][0], &after["claims"][1]].map(|c| models(c).len());
         assert_eq!(got, [usize::from(named), 0], "{command}");
-        assert_eq!(line["via"], "ana_run", "{command}");
-        assert_eq!(line["claim"] == "aaaaaa", named, "{command}: {line}");
+        let via = ["bare", "ana_run"][usize::from(command.contains("ana "))];
+        assert_eq!(line["via"], via, "{command}");
+        assert_eq!(line["claim"].as_str(), claim, "{command}: {line}");
     }
     let _ = fs::remove_dir_all(&s.dir);
 }
