@@ -132,7 +132,10 @@ Inside Claude Code:
 
 The plugin's hooks tell the agent what is off in its record, if anything is, at the start of each
 session and on a random one prompt in seven. They grade `kind:tests-pass` predictions from a test
-run's real exit status, so that part of the record does not rest on the agent's word.
+run's real exit status, so that part of the record does not rest on the agent's word. A pass
+says that the tests passed. It does not say that the code is right, least of all when the agent
+wrote both.
+
 Type `?70` as a whole prompt to bet 70% that the agent's next test run after an edit
 passes. The agent never sees the bet, and it is graded the same way. `ana mcp` serves
 `predict`, `update`, `resolve`, `calibration`, `recalibrate`, `decide`, `void`, `amend`
